@@ -1,6 +1,6 @@
 # CIST-GNN Replication (Chauhan et al., 2026, *Scientific Reports*)
 
-PyTorch & PyTorch Geometric replication of **CIST-GNN** (*Interpretable Spatio-Temporal Graph Neural Networks for Air Quality Prediction under Real-World Multi-Station Monitoring Data*, Chauhan et al., 2026) on the **UCI Beijing Multi-Site Air Quality Dataset (2013–2017)**.
+PyTorch & PyTorch Geometric replication of **CIST-GNN** (*Interpretable Spatio-Temporal Graph Neural Networks for Air Quality Prediction under Real-World Multi-Station Monitoring Data*, Chauhan et al., 2026) on the **UCI Beijing Multi-Site Air Quality Dataset (2013–2017)**, complete with an **interactive Streamlit web dashboard** and **automatic 300-DPI PNG thesis figures** (Figures 1, 5, 6, 7).
 
 ## Paper-Exact Architecture & Hyperparameters
 
@@ -29,33 +29,42 @@ Selalu pastikan terminal berada di folder proyek terlebih dahulu:
 Set-Location D:\projects\ChauhanReplica
 ```
 
-### 1. Jalankan Unit Test & Anti-Leakage Test
+### 1. Buka Web Dashboard Interaktif (Streamlit)
 
 ```powershell
-.\.venv\Scripts\pytest.exe -v
+.\.venv\Scripts\streamlit.exe run app.py
 ```
 
-### 2. Smoke-Test Cepat (Data Sintetis)
+Di dalam web dashboard kamu bisa langsung:
+- Melihat perbandingan metrik (`R²`, `MAE`, `RMSE`) melawan Table 4 & Table 6 paper Chauhan
+- Mengeksplorasi **Graf 12 Stasiun (Fig. 1)**, **Kurva Training (Fig. 5)**, **Prediksi vs Aktual per Stasiun (Fig. 6)**, dan **Feature Attention (Fig. 7)**
+- Mengunduh grafik **300 DPI PNG** siap tempel ke Word/tesis
+- Mengunduh dataset UCI Beijing dan menjalankan training langsung lewat tombol di browser
 
-```powershell
-.\.venv\Scripts\python.exe scripts/train_baseline.py --synthetic --max-epochs 10 --output-dir outputs/smoke_test
-```
-
-### 3. Download & Training Dataset UCI Beijing Asli (2013–2017)
+### 2. Jalankan Training & Ekspor Grafik via Terminal (Opsional)
 
 ```powershell
 # Download & ekstrak 12 file PRSA_Data_*.csv
 .\.venv\Scripts\python.exe scripts/download_beijing.py --output-dir data/beijing
 
-# Training Full CIST-GNN sesuai Table 3 paper
+# Training Full CIST-GNN sesuai Table 3 paper (otomatis membuat 4 PNG 300 DPI di outputs/.../figures/)
 .\.venv\Scripts\python.exe scripts/train_baseline.py --config configs/beijing_baseline.yaml
+
+# Buat ulang grafik PNG 300 DPI untuk stasiun tertentu (misal Station 3 = Dongsi)
+.\.venv\Scripts\python.exe scripts/plot_results.py --run-dir outputs/beijing_baseline --station 3 --steps 200
 ```
 
-### 4. Reproduksi Ablation Study (Table 5 & Table 6 Paper)
+### 3. Reproduksi Ablation Study (Table 5 & Table 6 Paper)
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/train_baseline.py --variant full --output-dir outputs/ablation_full
 .\.venv\Scripts\python.exe scripts/train_baseline.py --variant without_gat --output-dir outputs/ablation_no_gat
 .\.venv\Scripts\python.exe scripts/train_baseline.py --variant without_gru --output-dir outputs/ablation_no_gru
 .\.venv\Scripts\python.exe scripts/train_baseline.py --variant without_feature_attention --output-dir outputs/ablation_no_fa
+```
+
+### 4. Jalankan Unit Test & Anti-Leakage Test
+
+```powershell
+.\.venv\Scripts\pytest.exe -v
 ```

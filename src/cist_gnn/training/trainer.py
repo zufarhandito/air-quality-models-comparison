@@ -1,4 +1,4 @@
-"""Training, early stopping, evaluation, and feature attribution export for CIST-GNN."""
+"""Training, early stopping, evaluation, prediction export, and attribution export for CIST-GNN."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import copy
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
 import numpy as np
 import torch
@@ -53,6 +53,8 @@ class EvaluationResult:
     mean_feature_attention: dict[str, float]
     station_feature_attention: dict[str, dict[str, float]]
     lag_feature_attention: list[dict[str, float]]
+    y_true_unscaled: np.ndarray  # [M, N]
+    y_pred_unscaled: np.ndarray  # [M, N]
 
 
 @dataclass
@@ -98,9 +100,11 @@ class BaselineTrainer:
         self.max_epochs = max_epochs
         self.early_stopping_patience = early_stopping_patience
 
-    def _run_epoch(self, loader: DataLoader, train: bool) -> float:
+    def _run_epoch(self, loader: DataLoader, train: bool) -> tuple[float, float]:
+        """Run one pass over loader. Returns (mean_mse, mean_mae) in normalized space."""
         self.model.train(mode=train)
-        total_loss = 0.0
+        total_mse = 0.0
+        total_mae = 0.0
         total_samples = 0
 
         context = torch.enable_grad() if train else torch.no_grad()
@@ -120,10 +124,12 @@ class BaselineTrainer:
                     self.optimizer.step()
 
                 batch_size = x_batch.shape[0]
-                total_loss += float(loss.item()) * batch_size
+                total_mse += float(loss.item()) * batch_size
+                total_mae += float(torch.mean(torch.abs(preds.detach() - y_batch)).item()) * batch_size
                 total_samples += batch_size
 
-        return total_loss / max(total_samples, 1)
+        denom = max(total_samples, 1)
+        return total_mse / denom, total_mae / denom
 
     @torch.no_grad()
     def evaluate(self, loader: DataLoader) -> EvaluationResult:
@@ -150,16 +156,14 @@ class BaselineTrainer:
             preds_norm_list.append(preds.cpu().numpy())
             targets_norm_list.append(y_batch.cpu().numpy())
 
-            # Accumulate [N, L, F] sum across batch without storing full [M, N, L, F]
             batch_attn_sum = attn_weights.sum(dim=0).cpu().numpy()
             attn_sum = batch_attn_sum if attn_sum is None else attn_sum + batch_attn_sum
 
         preds_norm = np.concatenate(preds_norm_list, axis=0)      # [M, N, 1]
         targets_norm = np.concatenate(targets_norm_list, axis=0)  # [M, N, 1]
 
-        # Inverse Min-Max scale back to original PM2.5 units (ug/m^3)
-        preds_unscaled = self.scaler.inverse_transform_target(preds_norm)
-        targets_unscaled = self.scaler.inverse_transform_target(targets_norm)
+        preds_unscaled = self.scaler.inverse_transform_target(preds_norm)[..., 0]    # [M, N]
+        targets_unscaled = self.scaler.inverse_transform_target(targets_norm)[..., 0]  # [M, N]
 
         overall_metrics = compute_regression_metrics(targets_unscaled, preds_unscaled)
         per_station = compute_per_station_metrics(
@@ -197,6 +201,8 @@ class BaselineTrainer:
             mean_feature_attention=mean_feature_attention,
             station_feature_attention=station_feature_attention,
             lag_feature_attention=lag_feature_attention,
+            y_true_unscaled=targets_unscaled,
+            y_pred_unscaled=preds_unscaled,
         )
 
     def fit(
@@ -205,6 +211,7 @@ class BaselineTrainer:
         val_loader: DataLoader,
         test_loader: DataLoader,
         output_dir: str | Path | None = None,
+        run_metadata: dict[str, Any] | None = None,
         verbose: bool = True,
     ) -> TrainingResult:
         """Train up to max_epochs with early stopping on validation MSE loss, then evaluate test."""
@@ -214,18 +221,22 @@ class BaselineTrainer:
         history: list[dict[str, float]] = []
 
         for epoch in range(1, self.max_epochs + 1):
-            train_loss = self._run_epoch(train_loader, train=True)
-            val_loss = self._run_epoch(val_loader, train=False)
+            train_mse, train_mae = self._run_epoch(train_loader, train=True)
+            val_mse, val_mae = self._run_epoch(val_loader, train=False)
 
             history.append(
                 {
                     "epoch": float(epoch),
-                    "train_loss": train_loss,
-                    "val_loss": val_loss,
+                    "train_loss": train_mse,
+                    "val_loss": val_mse,
+                    "train_rmse": float(np.sqrt(max(train_mse, 0.0))),
+                    "val_rmse": float(np.sqrt(max(val_mse, 0.0))),
+                    "train_mae": train_mae,
+                    "val_mae": val_mae,
                 }
             )
 
-            is_best = early_stopper.step(val_loss)
+            is_best = early_stopper.step(val_mse)
             if is_best:
                 best_epoch = epoch
                 best_state = copy.deepcopy(self.model.state_dict())
@@ -234,7 +245,7 @@ class BaselineTrainer:
                 marker = " *" if is_best else ""
                 print(
                     f"Epoch {epoch:03d}/{self.max_epochs:03d} | "
-                    f"train_mse={train_loss:.6f} | val_mse={val_loss:.6f}{marker}"
+                    f"train_mse={train_mse:.6f} | val_mse={val_mse:.6f}{marker}"
                 )
 
             if early_stopper.should_stop:
@@ -245,7 +256,6 @@ class BaselineTrainer:
                     )
                 break
 
-        # Restore best validation checkpoint before test evaluation
         self.model.load_state_dict(best_state)
         test_eval = self.evaluate(test_loader)
 
@@ -290,6 +300,30 @@ class BaselineTrainer:
                     fh,
                     indent=2,
                 )
+
+            # Save unscaled test predictions for Figure 6 & interactive dashboard inspection
+            np.savez_compressed(
+                out_path / "test_predictions.npz",
+                y_true=test_eval.y_true_unscaled.astype(np.float32),
+                y_pred=test_eval.y_pred_unscaled.astype(np.float32),
+                station_names=np.array(self.station_names),
+                feature_names=np.array(self.feature_names),
+            )
+
+            metadata = dict(run_metadata or {})
+            metadata.update(
+                {
+                    "best_epoch": best_epoch,
+                    "epochs_ran": len(history),
+                    "best_val_loss": float(early_stopper.best_loss),
+                    "early_stopped": bool(early_stopper.should_stop),
+                    "device": str(self.device),
+                    "feature_names": self.feature_names,
+                    "station_names": self.station_names,
+                }
+            )
+            with (out_path / "run_metadata.json").open("w", encoding="utf-8") as fh:
+                json.dump(metadata, fh, indent=2)
 
         return TrainingResult(
             best_epoch=best_epoch,

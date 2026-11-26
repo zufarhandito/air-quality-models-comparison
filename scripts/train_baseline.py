@@ -192,11 +192,37 @@ def main() -> None:
         device=device,
     )
 
+    run_metadata = {
+        "source": "synthetic" if args.synthetic else "uci_beijing",
+        "variant": cfg.model.variant,
+        "humidity_feature": cfg.data.humidity_feature,
+        "scaler_type": cfg.data.scaler_type,
+        "imputation_method": cfg.data.imputation_method,
+        "lookback_window": cfg.data.lookback_window,
+        "forecast_horizon": cfg.data.forecast_horizon,
+        "hidden_dim": cfg.model.hidden_dim,
+        "gru_units": cfg.model.gru_units,
+        "gat_heads": cfg.model.gat_heads,
+        "gat_dropout": cfg.model.gat_dropout,
+        "batch_size": cfg.training.batch_size,
+        "learning_rate": cfg.training.learning_rate,
+        "weight_decay": cfg.training.weight_decay,
+        "max_epochs": cfg.training.max_epochs,
+        "early_stopping_patience": cfg.training.early_stopping_patience,
+        "distance_threshold_km": cfg.graph.distance_threshold_km,
+        "num_nodes": int(adj.shape[0]),
+        "num_directed_edges": int(edge_index.shape[1]),
+        "train_timesteps": int(len(splits.train_data)),
+        "val_timesteps": int(len(splits.val_data)),
+        "test_timesteps": int(len(splits.test_data)),
+    }
+
     result = trainer.fit(
         train_loader=train_loader,
         val_loader=val_loader,
         test_loader=test_loader,
         output_dir=cfg.training.output_dir,
+        run_metadata=run_metadata,
         verbose=True,
     )
 
@@ -213,7 +239,14 @@ def main() -> None:
     ):
         print(f"  {fname:>6s}: {weight:.4f}")
     if result.checkpoint_path is not None:
+        from cist_gnn.visualization.plots import generate_all_figures
+
+        fig_paths = generate_all_figures(
+            run_dir=result.checkpoint_path.parent,
+            threshold_km=cfg.graph.distance_threshold_km,
+        )
         print(f"\nArtifacts saved to: {result.checkpoint_path.parent.resolve()}")
+        print(f"Figures saved ({len(fig_paths)} PNGs, 300 DPI) in: {(result.checkpoint_path.parent / 'figures').resolve()}")
 
 
 if __name__ == "__main__":
