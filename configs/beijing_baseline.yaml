@@ -1,0 +1,41 @@
+# Exact Replication Configuration for Chauhan et al. (2026, Scientific Reports)
+# Paper: "Interpretable Spatio-Temporal Graph Neural Networks for Air Quality
+#         Prediction under Real-World Multi-Station Monitoring Data"
+# Benchmark: UCI Beijing Multi-Site Air Quality Dataset (2013-2017)
+
+seed: 42
+
+data:
+  data_dir: "data/beijing"
+  lookback_window: 12                       # T = 12 hours (Sec 4.3, Eq 5)
+  forecast_horizon: 1                       # t + 1 hour PM2.5 prediction (Sec 3, Eq 4)
+  humidity_feature: "RH"                    # Derived Relative Humidity from TEMP & DEWP (Sec 1, p.3; also supports DEWP, PRES)
+  scaler_type: "standard"                   # Z-score (train mean/std) per Sec 4.2, p.8
+  imputation_method: "linear_bidirectional" # Linear interpolation + bidirectional boundary fill per split (Sec 4.2, p.8)
+  train_ratio: 0.70                         # 70% train + 10% val (= 80% dev) for leakage-free early stopping
+  val_ratio: 0.10
+  test_ratio: 0.20                          # Final 20% chronological test set (Sec 4.11, p.12)
+  num_workers: 0
+
+graph:
+  distance_threshold_km: 30.0               # Haversine d(i, j) < 30.0 km (Sec 4.4, Eq 6 & Fig 1)
+  add_self_loops: true
+
+model:
+  num_features: 9                           # PM2.5, PM10, NO2, CO, SO2, O3, TEMP, RH, WSPM (Fig 7)
+  hidden_dim: 128                           # Table 3, p.12
+  gru_units: 128                            # Table 3, p.12
+  gat_heads: 4                              # Sec 4.6 p.10 & Table 3 p.12
+  gat_dropout: 0.2                          # Table 3, p.12
+  feature_attention_activation: "softmax"   # Sec 4.5 Eq 7 & Fig 7 (weights sum to 1.0)
+  prediction_head_type: "linear"            # Sec 4.8 Eq 16 & Fig 2: y_hat = W * h_t + b
+  variant: "full"                           # "full", "without_gat", "without_gru", "without_feature_attention"
+
+training:
+  batch_size: 32                            # Table 3 & Appendix B
+  learning_rate: 0.0005                     # 5e-4 (Table 3 & Appendix B)
+  weight_decay: 0.00001                     # 1e-5 (Appendix B)
+  max_epochs: 150                           # Table 3
+  early_stopping_patience: 20               # Table 3 & Sec 5.5
+  output_dir: "outputs/beijing_baseline"
+  device: "auto"                            # "auto", "cpu", or "cuda"

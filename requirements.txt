@@ -1,0 +1,12 @@
+# Core ML & Graph Neural Network libraries
+torch>=2.2.0
+torch-geometric>=2.5.0
+
+# Data & utilities
+numpy>=1.26.0
+pandas>=2.1.0
+PyYAML>=6.0.1
+requests>=2.31.0
+
+# Testing
+pytest>=8.0.0
