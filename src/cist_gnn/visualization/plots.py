@@ -11,7 +11,12 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from cist_gnn.data.stations import BEIJING_STATIONS, get_beijing_coordinates
+from cist_gnn.data.stations import (
+    BEIJING_STATIONS,
+    JOGJA_STATIONS,
+    get_beijing_coordinates,
+    get_jogja_coordinates,
+)
 from cist_gnn.graph.topology import build_station_graph
 
 # Official test-set benchmarks reported in Chauhan et al. (2026, Table 4 & Table 6)
@@ -30,13 +35,16 @@ def plot_station_graph(
     save_path: str | Path,
     threshold_km: float = 30.0,
     dpi: int = 300,
+    dataset: str = "beijing",
 ) -> Path:
     """Figure 1: Geographic monitoring network graph (Haversine d(i, j) < 30 km)."""
     out_path = Path(save_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    coords = get_beijing_coordinates()
-    _, adj, _ = build_station_graph(coords, threshold_km=threshold_km, add_self_loops=False)
+    is_jogja = dataset.lower() == "jogja"
+    stations = JOGJA_STATIONS if is_jogja else BEIJING_STATIONS
+    coords = get_jogja_coordinates() if is_jogja else get_beijing_coordinates()
+    _, adj, dist = build_station_graph(coords, threshold_km=threshold_km, add_self_loops=False)
     lats = np.array([lat for lat, _ in coords])
     lons = np.array([lon for _, lon in coords])
 
@@ -51,57 +59,85 @@ def plot_station_graph(
                     [lons[i], lons[j]],
                     [lats[i], lats[j]],
                     color="#7f8c8d",
-                    linewidth=1.1,
-                    alpha=0.65,
+                    linewidth=1.5 if is_jogja else 1.1,
+                    alpha=0.75 if is_jogja else 0.65,
                     zorder=1,
                 )
+                if is_jogja:
+                    mid_lon = 0.5 * (lons[i] + lons[j])
+                    mid_lat = 0.5 * (lats[i] + lats[j])
+                    ax.text(
+                        mid_lon,
+                        mid_lat,
+                        f"{dist[i, j]:.2f} km",
+                        fontsize=8.5,
+                        fontweight="bold",
+                        color="#34495e",
+                        ha="center",
+                        va="center",
+                        bbox=dict(boxstyle="round,pad=0.2", facecolor="white", edgecolor="#bdc3c7", alpha=0.9),
+                        zorder=2,
+                    )
                 num_edges += 1
 
     # Draw station nodes
+    node_color = "#16a085" if is_jogja else "#2e86ab"
+    edge_color = "#0e6655" if is_jogja else "#1b4f72"
     ax.scatter(
         lons,
         lats,
-        s=360,
-        color="#2e86ab",
-        edgecolors="#1b4f72",
-        linewidths=1.4,
+        s=440 if is_jogja else 360,
+        color=node_color,
+        edgecolors=edge_color,
+        linewidths=1.5,
         zorder=3,
     )
 
-    for idx, station in enumerate(BEIJING_STATIONS):
+    # Custom non-overlapping label offsets for dense central Beijing nodes
+    beijing_offsets = {
+        3: (8, 8),
+        4: (-58, 8),
+        9: (10, -14),
+        11: (-74, -14),
+    }
+
+    for idx, station in enumerate(stations):
         ax.text(
             lons[idx],
             lats[idx],
             str(idx),
             color="white",
-            fontsize=9,
+            fontsize=9.5 if is_jogja else 9,
             fontweight="bold",
             ha="center",
             va="center",
             zorder=4,
         )
+        offset = (10, 8) if is_jogja else beijing_offsets.get(idx, (8, 6))
         ax.annotate(
             station.name,
             (lons[idx], lats[idx]),
             textcoords="offset points",
-            xytext=(8, 6),
-            fontsize=8,
+            xytext=offset,
+            fontsize=9 if is_jogja else 8,
+            fontweight="bold" if is_jogja else "normal",
             color="#2c3e50",
-            bbox=dict(boxstyle="round,pad=0.15", facecolor="white", edgecolor="none", alpha=0.75),
+            bbox=dict(boxstyle="round,pad=0.18", facecolor="white", edgecolor="none", alpha=0.8),
             zorder=5,
         )
 
+    city_label = "Yogyakarta (Scrapped)" if is_jogja else "Beijing Multi-Site"
     ax.set_title(
-        f"Beijing Multi-Site Air Quality Monitoring Graph (d < {threshold_km:.0f} km, "
+        f"{city_label} Air Quality Monitoring Graph (d < {threshold_km:.0f} km, "
         f"N={len(coords)}, E={num_edges} undirected)",
         fontsize=11.5,
         fontweight="bold",
         pad=12,
     )
     ax.set_xlabel("Longitude (°E)", fontsize=10)
-    ax.set_ylabel("Latitude (°N)", fontsize=10)
+    ax.set_ylabel("Latitude (°)" if is_jogja else "Latitude (°N)", fontsize=10)
     ax.grid(True, linestyle="--", alpha=0.35)
-    ax.margins(0.14)
+    ax.margins(0.18 if is_jogja else 0.14)
 
     fig.tight_layout()
     fig.savefig(out_path, dpi=dpi, bbox_inches="tight")
@@ -294,19 +330,22 @@ def generate_all_figures(
 
     generated: dict[str, Path] = {}
 
+    # Load optional run metadata first so Figure 1 auto-detects dataset ("beijing" vs "jogja")
+    best_epoch: int | None = None
+    dataset_name = "beijing"
+    meta_path = base / "run_metadata.json"
+    if meta_path.exists():
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        best_epoch = meta.get("best_epoch")
+        dataset_name = str(meta.get("dataset", "beijing"))
+
     # Figure 1: Station Graph
     generated["fig1_station_graph"] = plot_station_graph(
         fig_dir / "fig1_station_graph.png",
         threshold_km=threshold_km,
         dpi=dpi,
+        dataset=dataset_name,
     )
-
-    # Load optional run metadata
-    best_epoch: int | None = None
-    meta_path = base / "run_metadata.json"
-    if meta_path.exists():
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        best_epoch = meta.get("best_epoch")
 
     # Figure 5: Training Convergence
     history_path = base / "history.json"

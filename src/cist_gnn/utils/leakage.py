@@ -106,3 +106,65 @@ def verify_baseline_no_leakage(
         "target_isolation_ok": True,
         "finite_data_ok": True,
     }
+
+
+def verify_future_fusion_no_leakage(
+    origin_timestamps: np.ndarray,
+    target_timestamps: np.ndarray,
+    forecast_issued_at: np.ndarray,
+    w_future: np.ndarray | None = None,
+    w_future_actuals: np.ndarray | None = None,
+) -> dict[str, bool]:
+    """Enforce Spec Section 8 anti-leakage rules for Future Weather Forecast Fusion.
+
+    Checks enforced:
+      1. Temporal Alignment: every forecast must be issued at or before origin time t
+         (`forecast_issued_at <= origin_timestamps`).
+      2. Target Isolation: every target timestamp is strictly after origin time t
+         (`target_timestamps > origin_timestamps`).
+      3. No Future Actuals (optional): if observed future actual weather is provided for audit,
+         assert operational `w_future` is not identical to observed future actuals.
+    """
+    origins = np.asarray(origin_timestamps)
+    targets = np.asarray(target_timestamps)
+    issued = np.asarray(forecast_issued_at)
+
+    if not (origins.shape == targets.shape == issued.shape):
+        raise AssertionError(
+            f"Timestamp arrays must share shape; got origins={origins.shape}, "
+            f"targets={targets.shape}, issued={issued.shape}."
+        )
+    if origins.size == 0:
+        raise AssertionError("Empty timestamp arrays cannot be audited.")
+
+    if not np.all(issued <= origins):
+        bad_idx = int(np.argmax(issued > origins))
+        raise AssertionError(
+            f"Future forecast leakage at index {bad_idx}: "
+            f"forecast_issued_at ({issued[bad_idx]}) > origin ({origins[bad_idx]})."
+        )
+
+    if not np.all(targets > origins):
+        bad_idx = int(np.argmax(targets <= origins))
+        raise AssertionError(
+            f"Target isolation violated at index {bad_idx}: "
+            f"target ({targets[bad_idx]}) <= origin ({origins[bad_idx]})."
+        )
+
+    no_future_actuals_ok = True
+    if w_future is not None:
+        wf = np.asarray(w_future, dtype=np.float64)
+        if not np.isfinite(wf).all():
+            raise AssertionError("Non-finite values found in w_future.")
+        if w_future_actuals is not None:
+            wa = np.asarray(w_future_actuals, dtype=np.float64)
+            if wf.shape == wa.shape and np.allclose(wf, wa, atol=1e-7, rtol=1e-7):
+                raise AssertionError(
+                    "Operational w_future is identical to observed future actuals (leakage detected)."
+                )
+
+    return {
+        "forecast_issued_before_origin_ok": True,
+        "target_after_origin_ok": True,
+        "no_future_actuals_ok": no_future_actuals_ok,
+    }

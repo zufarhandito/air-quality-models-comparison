@@ -9,10 +9,11 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 
-# Data & training outputs
-data/
-outputs/
-checkpoints/
+# Data & training outputs (root-level only so src/cist_gnn/data/ is tracked!)
+/data/
+/beijingdata/
+/outputs/
+/checkpoints/
 *.pt
 *.pth
 *.ckpt

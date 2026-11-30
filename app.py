@@ -1,6 +1,6 @@
-"""Interactive Streamlit Dashboard for CIST-GNN Replication (Chauhan et al., 2026).
+"""Interactive Streamlit Dashboard for CIST-GNN Replication (Beijing & Yogyakarta).
 
-Run from D:\\projects\\ChauhanReplica:
+Run from D:\\Zufar\\projects\\chauhanreplica:
     .\\.venv\\Scripts\\streamlit.exe run app.py
 """
 
@@ -18,7 +18,12 @@ import streamlit as st
 from plotly.subplots import make_subplots
 
 from cist_gnn.data.download import download_beijing_dataset
-from cist_gnn.data.stations import BEIJING_STATIONS, get_beijing_coordinates
+from cist_gnn.data.stations import (
+    BEIJING_STATIONS,
+    JOGJA_STATIONS,
+    get_beijing_coordinates,
+    get_jogja_coordinates,
+)
 from cist_gnn.graph.topology import build_station_graph
 from cist_gnn.training.metrics import compute_regression_metrics
 from cist_gnn.visualization.plots import (
@@ -30,24 +35,14 @@ from cist_gnn.visualization.plots import (
 PROJECT_ROOT = Path(__file__).resolve().parent
 OUTPUTS_ROOT = PROJECT_ROOT / "outputs"
 DATA_DIR = PROJECT_ROOT / "data" / "beijing"
+SCRAPPED_DIR = PROJECT_ROOT / "data" / "scrapped"
 
 st.set_page_config(
-    page_title="CIST-GNN Dashboard — Replikasi Chauhan (2026)",
+    page_title="CIST-GNN Dashboard — Beijing & Yogyakarta",
     page_icon="🌫️",
     layout="wide",
     initial_sidebar_state="expanded",
 )
-
-
-def discover_run_dirs(root: Path) -> list[Path]:
-    if not root.exists():
-        return []
-    runs = [
-        p
-        for p in sorted(root.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True)
-        if p.is_dir() and (p / "test_metrics.json").exists()
-    ]
-    return runs
 
 
 def load_json(path: Path) -> dict | list | None:
@@ -56,25 +51,76 @@ def load_json(path: Path) -> dict | list | None:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def infer_run_dataset(run_dir: Path) -> str:
+    meta = load_json(run_dir / "run_metadata.json")
+    if isinstance(meta, dict):
+        ds = str(meta.get("dataset", "")).lower()
+        if ds in ("beijing", "jogja"):
+            return ds
+        src = str(meta.get("source", "")).lower()
+        if "jogja" in src:
+            return "jogja"
+    if "jogja" in run_dir.name.lower():
+        return "jogja"
+    return "beijing"
+
+
+def discover_run_dirs(root: Path, dataset_mode: str | None = None) -> list[Path]:
+    if not root.exists():
+        return []
+    runs = [
+        p
+        for p in sorted(root.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True)
+        if p.is_dir() and (p / "test_metrics.json").exists()
+    ]
+    if dataset_mode is not None:
+        runs = [p for p in runs if infer_run_dataset(p) == dataset_mode]
+    return runs
+
+
 def count_beijing_csvs(data_dir: Path) -> int:
     if not data_dir.exists():
         return 0
     return sum(1 for s in BEIJING_STATIONS if (data_dir / s.csv_filename).exists())
 
 
-def build_station_graph_plotly(threshold_km: float = 30.0) -> tuple[go.Figure, pd.DataFrame]:
-    coords = get_beijing_coordinates()
+def count_jogja_csvs(scrapped_dir: Path) -> tuple[int, int]:
+    obs_dir = scrapped_dir / "01_pm25_observed"
+    obs_count = (
+        sum(1 for s in JOGJA_STATIONS if (obs_dir / s.csv_filename).exists())
+        if obs_dir.exists()
+        else 0
+    )
+    om_dir = scrapped_dir / "02_weather_forecast" / "open_meteo"
+    om_count = len(list(om_dir.rglob("*.csv"))) if om_dir.exists() else 0
+    return obs_count, om_count
+
+
+def build_station_graph_plotly(
+    dataset_mode: str = "beijing",
+    threshold_km: float = 30.0,
+) -> tuple[go.Figure, pd.DataFrame]:
+    is_jogja = dataset_mode == "jogja"
+    stations = JOGJA_STATIONS if is_jogja else BEIJING_STATIONS
+    coords = get_jogja_coordinates() if is_jogja else get_beijing_coordinates()
     _, adj, dist = build_station_graph(coords, threshold_km=threshold_km, add_self_loops=False)
     lats = [c[0] for c in coords]
     lons = [c[1] for c in coords]
 
     edge_x: list[float | None] = []
     edge_y: list[float | None] = []
+    mid_x: list[float] = []
+    mid_y: list[float] = []
+    mid_text: list[str] = []
     for i in range(len(coords)):
         for j in range(i + 1, len(coords)):
             if adj[i, j] > 0:
                 edge_x.extend([lons[i], lons[j], None])
                 edge_y.extend([lats[i], lats[j], None])
+                if is_jogja:
+                    mid_x.append(0.5 * (lons[i] + lons[j]))
+                    mid_y.append(0.5 * (lats[i] + lats[j]))
+                    mid_text.append(f"{dist[i, j]:.2f} km")
 
     fig = go.Figure()
     fig.add_trace(
@@ -82,19 +128,36 @@ def build_station_graph_plotly(threshold_km: float = 30.0) -> tuple[go.Figure, p
             x=edge_x,
             y=edge_y,
             mode="lines",
-            line=dict(width=1.4, color="#8fa3b0"),
+            line=dict(width=2.2 if is_jogja else 1.4, color="#8fa3b0"),
             hoverinfo="none",
             name=f"Edge (d < {threshold_km:.0f} km)",
         )
     )
 
+    if is_jogja and mid_x:
+        fig.add_trace(
+            go.Scatter(
+                x=mid_x,
+                y=mid_y,
+                mode="text",
+                text=mid_text,
+                textfont=dict(size=12, color="#2c3e50"),
+                hoverinfo="none",
+                showlegend=False,
+            )
+        )
+
     hover_texts: list[str] = []
     rows: list[dict] = []
-    for i, station in enumerate(BEIJING_STATIONS):
-        neighbors = [f"{j} ({BEIJING_STATIONS[j].name})" for j in range(len(coords)) if adj[i, j] > 0]
+    for i, station in enumerate(stations):
+        neighbors = [
+            f"{j} ({stations[j].name}, {dist[i, j]:.2f} km)"
+            for j in range(len(coords))
+            if adj[i, j] > 0
+        ]
         hover_texts.append(
             f"<b>Node {i}: {station.name}</b><br>"
-            f"Lat: {station.latitude:.3f}, Lon: {station.longitude:.3f}<br>"
+            f"Lat: {station.latitude:.4f}, Lon: {station.longitude:.4f}<br>"
             f"Jumlah Tetangga (&lt;{threshold_km:.0f} km): {len(neighbors)}"
         )
         rows.append(
@@ -113,25 +176,30 @@ def build_station_graph_plotly(threshold_km: float = 30.0) -> tuple[go.Figure, p
             x=lons,
             y=lats,
             mode="markers+text",
-            text=[f"{i}: {s.name}" for i, s in enumerate(BEIJING_STATIONS)],
+            text=[f"{i}: {s.name}" for i, s in enumerate(stations)],
             textposition="top center",
-            textfont=dict(size=10, color="#1f2937"),
+            textfont=dict(size=12 if is_jogja else 10, color="#1f2937"),
             hovertext=hover_texts,
             hoverinfo="text",
             marker=dict(
-                size=18,
-                color="#2e86ab",
-                line=dict(width=2, color="#1b4f72"),
+                size=24 if is_jogja else 18,
+                color="#16a085" if is_jogja else "#2e86ab",
+                line=dict(width=2, color="#0e6655" if is_jogja else "#1b4f72"),
             ),
             name="Stasiun Monitoring",
         )
     )
 
+    title_str = (
+        f"Topologi Graf 3 Stasiun Yogyakarta (Haversine d < {threshold_km:.0f} km — Complete Graph)"
+        if is_jogja
+        else f"Topologi Graf 12 Stasiun Beijing (Haversine d < {threshold_km:.0f} km — Persis Figure 1 Paper)"
+    )
     fig.update_layout(
-        title=f"Topologi Graf 12 Stasiun Beijing (Haversine d < {threshold_km:.0f} km — Persis Figure 1 Paper)",
+        title=title_str,
         xaxis_title="Longitude (°E)",
-        yaxis_title="Latitude (°N)",
-        height=540,
+        yaxis_title="Latitude (°)" if is_jogja else "Latitude (°N)",
+        height=520,
         margin=dict(l=30, r=30, t=55, b=35),
         template="plotly_white",
     )
@@ -139,16 +207,22 @@ def build_station_graph_plotly(threshold_km: float = 30.0) -> tuple[go.Figure, p
 
 
 def main() -> None:
-    st.title("🌫️ CIST-GNN Research Dashboard")
-    st.caption(
-        "Replikasi 100% Paper Chauhan et al. (2026, Scientific Reports) — "
-        "*Interpretable Spatio-Temporal Graph Neural Networks for Air Quality Prediction*"
-    )
-
-    # Sidebar
+    # Sidebar: Dataset Mode Switcher first!
     with st.sidebar:
+        st.header("🌐 Mode Dataset")
+        dataset_mode = st.radio(
+            "Pilih Dataset Aktif",
+            options=["beijing", "jogja"],
+            format_func=lambda m: (
+                "🇨🇳 Beijing (UCI 12 Stasiun — Paper)"
+                if m == "beijing"
+                else "🇮🇩 Yogyakarta (Scrapped 3 Stasiun)"
+            ),
+        )
+
+        st.divider()
         st.header("⚙️ Kontrol Eksperimen")
-        runs = discover_run_dirs(OUTPUTS_ROOT)
+        runs = discover_run_dirs(OUTPUTS_ROOT, dataset_mode=dataset_mode)
 
         selected_run: Path | None = None
         if runs:
@@ -159,35 +233,64 @@ def main() -> None:
             )
         else:
             st.warning(
-                "Belum ada folder hasil di `outputs/`. Jalankan eksperimen dulu di tab **Jalankan & Ekspor**."
+                f"Belum ada folder hasil untuk mode **{dataset_mode}** di `outputs/`. "
+                "Jalankan evaluasi/training di tab **Jalankan & Ekspor**."
             )
 
         if st.button("🔄 Refresh Daftar Hasil", width="stretch"):
             st.rerun()
 
         st.divider()
-        csv_count = count_beijing_csvs(DATA_DIR)
-        st.subheader("📦 Status Dataset UCI Beijing")
-        if csv_count == 12:
-            st.success(f"Lengkap: {csv_count}/12 CSV tersedia di `data/beijing`")
+        if dataset_mode == "beijing":
+            csv_count = count_beijing_csvs(DATA_DIR)
+            st.subheader("📦 Status Dataset UCI Beijing")
+            if csv_count == 12:
+                st.success(f"Lengkap: {csv_count}/12 CSV tersedia di `data/beijing`")
+            else:
+                st.info(f"Tersedia {csv_count}/12 CSV. Unduh lewat tab **Jalankan & Ekspor**.")
         else:
-            st.info(f"Tersedia {csv_count}/12 CSV. Unduh lewat tab **Jalankan & Ekspor**.")
+            obs_count, om_count = count_jogja_csvs(SCRAPPED_DIR)
+            st.subheader("📦 Status Dataset Yogyakarta")
+            if obs_count == 3:
+                st.success(
+                    f"Siap: {obs_count}/3 stasiun PM2.5 + {om_count} file Open-Meteo di `data/scrapped`"
+                )
+            else:
+                st.warning(f"Ditemukan {obs_count}/3 CSV observasi di `data/scrapped/01_pm25_observed`")
 
         if selected_run is not None:
             meta = load_json(selected_run / "run_metadata.json")
             if isinstance(meta, dict):
                 st.divider()
                 st.subheader("📋 Info Run Terpilih")
-                st.markdown(
-                    f"- **Sumber Data:** `{meta.get('source', '-')}`\n"
-                    f"- **Varian Model:** `{meta.get('variant', 'full')}`\n"
-                    f"- **Fitur #8:** `{meta.get('humidity_feature', 'RH')}`\n"
-                    f"- **Scaler:** `{meta.get('scaler_type', 'standard')}`\n"
-                    f"- **Imputasi:** `{meta.get('imputation_method', 'linear_bidirectional')}`\n"
+                info_lines = [
+                    f"- **Dataset:** `{meta.get('dataset', dataset_mode)}`",
+                    f"- **Mode:** `{meta.get('eval_mode', meta.get('source', '-'))}`",
+                    f"- **Varian Model:** `{meta.get('variant', 'full')}`",
+                    f"- **Scaler:** `{meta.get('scaler_type', 'standard')}`",
                     f"- **Arsitektur:** `hidden={meta.get('hidden_dim', 128)}`, "
-                    f"`heads={meta.get('gat_heads', 4)}`, `dropout={meta.get('gat_dropout', 0.2)}`\n"
-                    f"- **Best Epoch:** `{meta.get('best_epoch', '-')}` / `{meta.get('epochs_ran', '-')}`"
-                )
+                    f"`heads={meta.get('gat_heads', 4)}`",
+                ]
+                if "time_range_wib" in meta:
+                    info_lines.append(f"- **Rentang Waktu:** `{meta['time_range_wib']}`")
+                if "best_epoch" in meta:
+                    info_lines.append(
+                        f"- **Best Epoch:** `{meta.get('best_epoch', '-')}` / `{meta.get('epochs_ran', '-')}`"
+                    )
+                st.markdown("\n".join(info_lines))
+
+    # Main Header
+    if dataset_mode == "beijing":
+        st.title("🌫️ CIST-GNN Dashboard — Beijing (UCI 12 Stasiun)")
+        st.caption(
+            "Replikasi 100% Paper Chauhan et al. (2026, Scientific Reports) — "
+            "*Interpretable Spatio-Temporal Graph Neural Networks for Air Quality Prediction*"
+        )
+    else:
+        st.title("🌋 CIST-GNN Dashboard — Yogyakarta (Data Scrapped 3 Stasiun)")
+        st.caption(
+            "Uji Transfer Model CIST-GNN Terlatih (Beijing → Yogyakarta: BMKG Sleman, DTETI UGM, Amaranta Prambanan)"
+        )
 
     tabs = st.tabs(
         [
@@ -209,7 +312,7 @@ def main() -> None:
     preds_npz = np.load(preds_path, allow_pickle=False) if (preds_path and preds_path.exists()) else None
 
     # ------------------------------------------------------------------
-    # TAB 1: Ringkasan & Perbandingan Paper
+    # TAB 1: Ringkasan & Perbandingan
     # ------------------------------------------------------------------
     with tabs[0]:
         if not isinstance(metrics_data, dict):
@@ -220,63 +323,144 @@ def main() -> None:
             mae = overall["mae"]
             rmse = overall["rmse"]
 
-            paper_full = CHAUHAN_2026_BENCHMARK["Full CIST-GNN (Paper)"]
-
-            st.subheader("Hasil Uji (Test Set — Skala Asli µg/m³)")
-            c1, c2, c3, c4 = st.columns(4)
-            c1.metric(
-                "R² Score (%)",
-                f"{r2_pct:.2f}%",
-                delta=f"{r2_pct - paper_full['r2_pct']:+.2f}% vs Paper (93.23%)",
-            )
-            c2.metric(
-                "MAE (µg/m³)",
-                f"{mae:.2f}",
-                delta=f"{mae - paper_full['mae']:+.2f} vs Paper (12.08)",
-                delta_color="inverse",
-            )
-            c3.metric(
-                "RMSE (µg/m³)",
-                f"{rmse:.2f}",
-                delta=f"{rmse - paper_full['rmse']:+.2f} vs Paper (21.66)",
-                delta_color="inverse",
-            )
-            best_ep = meta_data.get("best_epoch", "-") if isinstance(meta_data, dict) else "-"
-            ep_ran = meta_data.get("epochs_ran", "-") if isinstance(meta_data, dict) else "-"
-            c4.metric("Best Epoch", f"{best_ep} / {ep_ran}")
-
-            if isinstance(meta_data, dict) and meta_data.get("source") == "synthetic":
-                st.warning(
-                    "Run yang dipilih memakai **data sintetis (smoke test)** sehingga angkanya hanya untuk mengecek sistem. "
-                    "Untuk menyamai benchmark paper Chauhan (R² ≈ 93.23%), jalankan training pada **Dataset UCI Beijing Asli** di tab terakhir."
+            if dataset_mode == "beijing":
+                paper_full = CHAUHAN_2026_BENCHMARK["Full CIST-GNN (Paper)"]
+                st.subheader("Hasil Uji Beijing (Test Set — Skala Asli µg/m³)")
+                c1, c2, c3, c4 = st.columns(4)
+                c1.metric(
+                    "R² Score (%)",
+                    f"{r2_pct:.2f}%",
+                    delta=f"{r2_pct - paper_full['r2_pct']:+.2f}% vs Paper (93.23%)",
                 )
+                c2.metric(
+                    "MAE (µg/m³)",
+                    f"{mae:.2f}",
+                    delta=f"{mae - paper_full['mae']:+.2f} vs Paper (12.08)",
+                    delta_color="inverse",
+                )
+                c3.metric(
+                    "RMSE (µg/m³)",
+                    f"{rmse:.2f}",
+                    delta=f"{rmse - paper_full['rmse']:+.2f} vs Paper (21.66)",
+                    delta_color="inverse",
+                )
+                best_ep = meta_data.get("best_epoch", "-") if isinstance(meta_data, dict) else "-"
+                ep_ran = meta_data.get("epochs_ran", "-") if isinstance(meta_data, dict) else "-"
+                c4.metric("Best Epoch", f"{best_ep} / {ep_ran}")
 
-            st.divider()
-            col_l, col_r = st.columns([1.05, 1.0])
-
-            with col_l:
-                st.subheader("Perbandingan dengan Table 4 & Table 6 Paper Chauhan (2026)")
-                comp_rows = [
-                    {
-                        "Model": f"▶ Run Ini ({selected_run.name})",
-                        "R² (%)": round(r2_pct, 2),
-                        "MAE (µg/m³)": round(mae, 2),
-                        "RMSE (µg/m³)": round(rmse, 2),
-                    }
-                ]
-                for model_name, vals in CHAUHAN_2026_BENCHMARK.items():
-                    comp_rows.append(
-                        {
-                            "Model": model_name,
-                            "R² (%)": vals["r2_pct"],
-                            "MAE (µg/m³)": vals["mae"],
-                            "RMSE (µg/m³)": vals["rmse"],
-                        }
+                if isinstance(meta_data, dict) and meta_data.get("source") == "synthetic":
+                    st.warning(
+                        "Run yang dipilih memakai **data sintetis (smoke test)**. "
+                        "Pilih `beijing_baseline` atau latih pada dataset UCI Beijing asli."
                     )
-                st.dataframe(pd.DataFrame(comp_rows), width="stretch", hide_index=True)
 
+                st.divider()
+                col_l, col_r = st.columns([1.05, 1.0])
+                with col_l:
+                    st.subheader("Perbandingan dengan Table 4 & Table 6 Paper Chauhan (2026)")
+                    comp_rows = [
+                        {
+                            "Model": f"▶ Run Ini ({selected_run.name})",
+                            "R² (%)": round(r2_pct, 2),
+                            "MAE (µg/m³)": round(mae, 2),
+                            "RMSE (µg/m³)": round(rmse, 2),
+                        }
+                    ]
+                    for model_name, vals in CHAUHAN_2026_BENCHMARK.items():
+                        comp_rows.append(
+                            {
+                                "Model": model_name,
+                                "R² (%)": vals["r2_pct"],
+                                "MAE (µg/m³)": vals["mae"],
+                                "RMSE (µg/m³)": vals["rmse"],
+                            }
+                        )
+                    st.dataframe(pd.DataFrame(comp_rows), width="stretch", hide_index=True)
+
+            else:
+                # Yogyakarta mode summary
+                eval_mode = meta_data.get("eval_mode", "-") if isinstance(meta_data, dict) else "-"
+                pers_overall = (metrics_data.get("persistence_baseline") or {}).get("overall_unscaled")
+
+                st.subheader(f"Hasil Evaluasi Yogyakarta ({eval_mode} — Skala Asli µg/m³)")
+                c1, c2, c3, c4 = st.columns(4)
+                c1.metric(
+                    "R² Score (%)",
+                    f"{r2_pct:.2f}%",
+                    delta=(
+                        f"{r2_pct - pers_overall['r2'] * 100.0:+.2f}% vs Persistence"
+                        if pers_overall
+                        else None
+                    ),
+                )
+                c2.metric(
+                    "MAE (µg/m³)",
+                    f"{mae:.2f}",
+                    delta=f"{mae - pers_overall['mae']:+.2f} vs Persistence" if pers_overall else None,
+                    delta_color="inverse",
+                )
+                c3.metric(
+                    "RMSE (µg/m³)",
+                    f"{rmse:.2f}",
+                    delta=f"{rmse - pers_overall['rmse']:+.2f} vs Persistence" if pers_overall else None,
+                    delta_color="inverse",
+                )
+                n_windows = (
+                    int(preds_npz["y_true"].shape[0])
+                    if preds_npz is not None
+                    else meta_data.get("eval_windows", "-")
+                )
+                c4.metric("Window Evaluasi", f"{n_windows} jam × 3 stasiun")
+
+                if isinstance(meta_data, dict):
+                    obs_f = ", ".join(meta_data.get("observed_features", []))
+                    unobs_f = ", ".join(meta_data.get("unobserved_features", []))
+                    st.info(
+                        f"**Konteks Domain Shift Jogja:** Fitur terukur langsung = `{obs_f}` "
+                        f"(angin km/h dikonversi ke m/s). Fitur sensor gas/PM10 tidak tersedia di IQAir Jogja = `{unobs_f}` "
+                        "(diisi nilai netral rata-rata). "
+                        f"Rentang waktu: `{meta_data.get('time_range_wib', '-')}`."
+                    )
+
+                st.divider()
+                col_l, col_r = st.columns([1.15, 1.0])
+                with col_l:
+                    st.subheader("Perbandingan Eksperimen Yogyakarta vs Baseline")
+                    comp_rows = []
+                    for rdir in runs:
+                        rm = load_json(rdir / "test_metrics.json")
+                        rmeta = load_json(rdir / "run_metadata.json") or {}
+                        if isinstance(rm, dict) and "overall_unscaled" in rm:
+                            ov = rm["overall_unscaled"]
+                            prefix = "▶ " if rdir == selected_run else ""
+                            comp_rows.append(
+                                {
+                                    "Eksperimen": f"{prefix}{rdir.name}",
+                                    "Mode": rmeta.get("eval_mode", "-"),
+                                    "R² (%)": round(ov["r2"] * 100.0, 2),
+                                    "MAE (µg/m³)": round(ov["mae"], 2),
+                                    "RMSE (µg/m³)": round(ov["rmse"], 2),
+                                }
+                            )
+                    if pers_overall:
+                        comp_rows.append(
+                            {
+                                "Eksperimen": "Persistence Baseline (y_t+1 = y_t)",
+                                "Mode": "naive_baseline",
+                                "R² (%)": round(pers_overall["r2"] * 100.0, 2),
+                                "MAE (µg/m³)": round(pers_overall["mae"], 2),
+                                "RMSE (µg/m³)": round(pers_overall["rmse"], 2),
+                            }
+                        )
+                    st.dataframe(pd.DataFrame(comp_rows), width="stretch", hide_index=True)
+
+            # Right column: Per-station metrics (shared for both 12 Beijing & 3 Jogja stations)
             with col_r:
-                st.subheader("Performa per Stasiun Monitoring (12 Stasiun)")
+                st.subheader(
+                    "Performa per Stasiun Monitoring (3 Stasiun Jogja)"
+                    if dataset_mode == "jogja"
+                    else "Performa per Stasiun Monitoring (12 Stasiun)"
+                )
                 per_station = metrics_data.get("per_station_unscaled", {})
                 st_rows = [
                     {
@@ -293,16 +477,26 @@ def main() -> None:
             if not st_df.empty:
                 fig_bar = go.Figure()
                 fig_bar.add_trace(
-                    go.Bar(name="MAE (µg/m³)", x=st_df["Stasiun"], y=st_df["MAE (µg/m³)"], marker_color="#2e86ab")
+                    go.Bar(
+                        name="MAE (µg/m³)",
+                        x=st_df["Stasiun"],
+                        y=st_df["MAE (µg/m³)"],
+                        marker_color="#16a085" if dataset_mode == "jogja" else "#2e86ab",
+                    )
                 )
                 fig_bar.add_trace(
-                    go.Bar(name="RMSE (µg/m³)", x=st_df["Stasiun"], y=st_df["RMSE (µg/m³)"], marker_color="#e67e22")
+                    go.Bar(
+                        name="RMSE (µg/m³)",
+                        x=st_df["Stasiun"],
+                        y=st_df["RMSE (µg/m³)"],
+                        marker_color="#e67e22",
+                    )
                 )
                 fig_bar.update_layout(
                     barmode="group",
-                    title="MAE & RMSE per Stasiun (Test Set)",
+                    title="MAE & RMSE per Stasiun",
                     yaxis_title="Error (µg/m³)",
-                    height=380,
+                    height=360,
                     template="plotly_white",
                 )
                 st.plotly_chart(fig_bar, width="stretch")
@@ -312,7 +506,9 @@ def main() -> None:
     # ------------------------------------------------------------------
     with tabs[1]:
         threshold = float(meta_data.get("distance_threshold_km", 30.0)) if isinstance(meta_data, dict) else 30.0
-        fig_graph, graph_df = build_station_graph_plotly(threshold_km=threshold)
+        fig_graph, graph_df = build_station_graph_plotly(
+            dataset_mode=dataset_mode, threshold_km=threshold
+        )
         st.plotly_chart(fig_graph, width="stretch")
         st.subheader("Detail Koordinat & Koneksi Tetangga (Haversine)")
         st.dataframe(graph_df, width="stretch", hide_index=True)
@@ -322,7 +518,14 @@ def main() -> None:
     # ------------------------------------------------------------------
     with tabs[2]:
         if not isinstance(history_data, list) or len(history_data) == 0:
-            st.info("File `history.json` tidak ditemukan pada run terpilih.")
+            if isinstance(meta_data, dict) and meta_data.get("eval_mode") == "zeroshot_from_beijing":
+                st.info(
+                    "Run ini adalah **Zero-Shot Transfer** (langsung memakai bobot terlatih dari "
+                    "`outputs/beijing_baseline/best_model.pt` tanpa retraining), sehingga tidak memiliki kurva training baru. "
+                    "Pilih run **Fine-Tuned** (`jogja_finetuned_beijing`) atau mode **Beijing** untuk melihat kurva konvergensi epoch."
+                )
+            else:
+                st.info("File `history.json` tidak ditemukan pada run terpilih.")
         else:
             hdf = pd.DataFrame(history_data)
             if "val_rmse" not in hdf.columns:
@@ -380,12 +583,14 @@ def main() -> None:
         if preds_npz is None:
             st.info(
                 "File `test_predictions.npz` belum tersedia untuk run ini. "
-                "Jalankan ulang training di tab **Jalankan & Ekspor** agar prediksi tersimpan."
+                "Jalankan ulang evaluasi/training di tab **Jalankan & Ekspor**."
             )
         else:
             y_true = preds_npz["y_true"]  # [M, N]
             y_pred = preds_npz["y_pred"]  # [M, N]
             station_names = [str(s) for s in preds_npz["station_names"].tolist()]
+            has_ts = "timestamps_wib" in preds_npz.files
+            ts_labels = [str(t) for t in preds_npz["timestamps_wib"].tolist()] if has_ts else None
             total_steps = int(y_true.shape[0])
 
             col_s1, col_s2, col_s3 = st.columns([1.4, 1.0, 1.0])
@@ -396,7 +601,7 @@ def main() -> None:
                     format_func=lambda idx: f"Station {idx} — {station_names[idx]}",
                 )
             with col_s2:
-                min_win = min(24, total_steps)
+                min_win = min(12, total_steps)
                 max_win = min(500, total_steps)
                 if max_win > min_win:
                     window_len = st.slider(
@@ -431,13 +636,13 @@ def main() -> None:
             m2.metric("RMSE (Window Terpilih)", f"{slice_metrics['rmse']:.2f} µg/m³")
             m3.metric("R² (Window Terpilih)", f"{slice_metrics['r2'] * 100:.2f}%")
 
-            x_axis = list(range(start_step, end_step))
+            x_axis = ts_labels[start_step:end_step] if ts_labels is not None else list(range(start_step, end_step))
             fig_ts = go.Figure()
             fig_ts.add_trace(
                 go.Scatter(
                     x=x_axis,
                     y=actual_slice,
-                    mode="lines",
+                    mode="lines+markers" if total_steps <= 60 else "lines",
                     name="Actual PM2.5",
                     line=dict(color="#2952a3", width=2.0),
                 )
@@ -446,14 +651,14 @@ def main() -> None:
                 go.Scatter(
                     x=x_axis,
                     y=pred_slice,
-                    mode="lines",
+                    mode="lines+markers" if total_steps <= 60 else "lines",
                     name="Predicted PM2.5 (CIST-GNN)",
                     line=dict(color="#d63031", width=2.0, dash="dash"),
                 )
             )
             fig_ts.update_layout(
                 title=f"PM2.5 Prediction vs Actual — Station {st_idx} ({station_names[st_idx]})",
-                xaxis_title="Test Time Step (Jam)",
+                xaxis_title="Waktu (WIB)" if has_ts else "Test Time Step (Jam)",
                 yaxis_title="PM2.5 Concentration (µg/m³)",
                 height=440,
                 template="plotly_white",
@@ -498,14 +703,24 @@ def main() -> None:
                 f"Total seluruh bobot Softmax Feature Attention = **{sum(weights):.4f}** "
                 "(persis Eq. 7 & Figure 7 paper Chauhan et al., 2026)."
             )
+            if dataset_mode == "jogja" and isinstance(meta_data, dict):
+                st.caption(
+                    f"Catatan Yogyakarta: hanya fitur `{', '.join(meta_data.get('observed_features', []))}` "
+                    "yang terukur sensor lokal; 5 fitur polutan lainnya diisi nilai netral."
+                )
 
+            obs_set = set(meta_data.get("observed_features", features)) if isinstance(meta_data, dict) else set(features)
+            bar_colors = [
+                "#16a085" if (dataset_mode == "beijing" or f in obs_set) else "#95a5a6"
+                for f in features
+            ]
             fig_fi = go.Figure(
                 go.Bar(
                     x=features,
                     y=weights,
                     text=[f"{w:.4f}" for w in weights],
                     textposition="outside",
-                    marker_color="#16a085",
+                    marker_color=bar_colors,
                 )
             )
             fig_fi.update_layout(
@@ -543,7 +758,10 @@ def main() -> None:
                 per_lag_attn = attn_data.get("per_lag", [])
                 if per_lag_attn:
                     df_lag = pd.DataFrame(per_lag_attn)
-                    lag_labels = [f"t-{len(per_lag_attn) - 1 - i}" if i < len(per_lag_attn) - 1 else "t (terbaru)" for i in range(len(per_lag_attn))]
+                    lag_labels = [
+                        f"t-{len(per_lag_attn) - 1 - i}" if i < len(per_lag_attn) - 1 else "t (terbaru)"
+                        for i in range(len(per_lag_attn))
+                    ]
                     fig_hm2 = go.Figure(
                         go.Heatmap(
                             z=df_lag.values,
@@ -568,14 +786,14 @@ def main() -> None:
         if selected_run is None:
             st.info("Belum ada hasil eksperimen untuk diekspor.")
         else:
-            if st.button("🔄 Generate Ulang Semua 4 Grafik (Fig. 1, 5, 6, 7)", type="primary"):
+            if st.button("🔄 Generate Ulang Grafik (300 DPI)", type="primary"):
                 with st.spinner("Membuat grafik 300 DPI..."):
                     paths = generate_all_figures(selected_run, dpi=300)
                 st.success(f"Berhasil membuat {len(paths)} grafik PNG di `{selected_run / 'figures'}`!")
 
             fig_dir = selected_run / "figures"
             fig_specs = [
-                ("fig1_station_graph.png", "Figure 1 — Graf 12 Stasiun Monitoring"),
+                ("fig1_station_graph.png", "Figure 1 — Graf Stasiun Monitoring"),
                 ("fig5_training_convergence.png", "Figure 5 — Kurva Konvergensi Training"),
                 ("fig6_prediction_vs_actual.png", "Figure 6 — Prediksi vs Aktual PM2.5"),
                 ("fig7_feature_importance.png", "Figure 7 — Feature Attention Importance"),
@@ -593,90 +811,133 @@ def main() -> None:
                             data=fpath.read_bytes(),
                             file_name=f"{selected_run.name}_{fname}",
                             mime="image/png",
-                            key=f"dl_{fname}",
+                            key=f"dl_{dataset_mode}_{fname}",
                         )
                     else:
-                        st.caption("Belum dibuat — klik tombol *Generate Ulang* di atas.")
+                        st.caption("Tidak tersedia untuk run ini (misal Fig. 5 pada mode Zero-Shot).")
 
         st.divider()
-        st.subheader("🚀 Jalankan Download & Training Langsung dari Web")
+        if dataset_mode == "beijing":
+            st.subheader("🚀 Jalankan Download & Training Beijing Langsung dari Web")
+            col_d1, col_d2 = st.columns([1.0, 2.0])
+            with col_d1:
+                st.markdown("**Langkah 1 — Dataset UCI Beijing**")
+                if count_beijing_csvs(DATA_DIR) == 12:
+                    st.success("12 file CSV UCI Beijing sudah siap.")
+                if st.button("📥 Download Dataset UCI Beijing (~12 CSV)", width="stretch"):
+                    with st.spinner("Mengunduh dan mengekstrak dataset UCI Beijing (2013-2017)..."):
+                        try:
+                            download_beijing_dataset(output_dir=DATA_DIR)
+                            st.success("Berhasil! 12 file CSV siap dipakai training.")
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"Gagal mengunduh dataset: {exc}")
 
-        col_d1, col_d2 = st.columns([1.0, 2.0])
-        with col_d1:
-            st.markdown("**Langkah 1 — Dataset UCI Beijing**")
-            if count_beijing_csvs(DATA_DIR) == 12:
-                st.success("12 file CSV UCI Beijing sudah siap.")
-            if st.button("📥 Download Dataset UCI Beijing (~12 CSV)", width="stretch"):
-                with st.spinner("Mengunduh dan mengekstrak dataset UCI Beijing (2013-2017)..."):
-                    try:
-                        download_beijing_dataset(output_dir=DATA_DIR)
-                        st.success("Berhasil! 12 file CSV siap dipakai training.")
-                        st.rerun()
-                    except Exception as exc:
-                        st.error(f"Gagal mengunduh dataset: {exc}")
-
-        with col_d2:
-            st.markdown("**Langkah 2 — Jalankan Eksperimen Training**")
-            with st.form("run_experiment_form"):
-                f1, f2, f3 = st.columns(3)
-                data_mode = f1.selectbox(
-                    "Sumber Data",
-                    options=["synthetic", "uci_beijing"],
-                    format_func=lambda v: "Sintetis (Cepat)" if v == "synthetic" else "UCI Beijing Asli (420k baris)",
-                )
-                variant = f2.selectbox(
-                    "Varian Model (Table 5 & 6)",
-                    options=["full", "without_gat", "without_gru", "without_feature_attention"],
-                )
-                humidity = f3.selectbox("Fitur #8", options=["RH", "DEWP", "PRES"])
-
-                f4, f5, f6 = st.columns(3)
-                max_epochs = f4.number_input("Max Epochs", min_value=1, max_value=150, value=10)
-                patience = f5.number_input("Early Stopping Patience", min_value=1, max_value=50, value=20)
-                run_name = f6.text_input("Nama Folder Output", value="web_run_demo")
-
-                submitted = st.form_submit_button("▶️ Mulai Training", type="primary")
-
-            if submitted:
-                out_dir = OUTPUTS_ROOT / run_name.strip()
-                cmd = [
-                    sys.executable,
-                    str(PROJECT_ROOT / "scripts" / "train_baseline.py"),
-                    "--config",
-                    str(PROJECT_ROOT / "configs" / "beijing_baseline.yaml"),
-                    "--variant",
-                    variant,
-                    "--humidity-feature",
-                    humidity,
-                    "--max-epochs",
-                    str(int(max_epochs)),
-                    "--patience",
-                    str(int(patience)),
-                    "--output-dir",
-                    str(out_dir),
-                ]
-                if data_mode == "synthetic":
-                    cmd.append("--synthetic")
-                elif count_beijing_csvs(DATA_DIR) < 12:
-                    st.error("Dataset UCI Beijing belum lengkap. Klik tombol Download di sebelah kiri dulu.")
-                    st.stop()
-
-                with st.spinner(f"Menjalankan training ({run_name})... mohon tunggu sampai selesai."):
-                    proc = subprocess.run(
-                        cmd,
-                        cwd=str(PROJECT_ROOT),
-                        capture_output=True,
-                        text=True,
+            with col_d2:
+                st.markdown("**Langkah 2 — Jalankan Eksperimen Training Beijing**")
+                with st.form("run_experiment_form_beijing"):
+                    f1, f2, f3 = st.columns(3)
+                    data_mode = f1.selectbox(
+                        "Sumber Data",
+                        options=["synthetic", "uci_beijing"],
+                        format_func=lambda v: "Sintetis (Cepat)" if v == "synthetic" else "UCI Beijing Asli (420k baris)",
                     )
+                    variant = f2.selectbox(
+                        "Varian Model (Table 5 & 6)",
+                        options=["full", "without_gat", "without_gru", "without_feature_attention"],
+                    )
+                    humidity = f3.selectbox("Fitur #8", options=["RH", "DEWP", "PRES"])
 
-                if proc.returncode == 0:
-                    st.success(f"Training selesai! Hasil & grafik PNG tersimpan di `{out_dir}`.")
-                    with st.expander("Lihat Log Terminal", expanded=True):
-                        st.code(proc.stdout, language="text")
-                    st.info("Klik **Refresh Daftar Hasil** di sidebar kiri untuk melihat hasil barunya.")
-                else:
-                    st.error(f"Training gagal (exit code {proc.returncode}).")
-                    st.code(proc.stderr or proc.stdout, language="text")
+                    f4, f5, f6 = st.columns(3)
+                    max_epochs = f4.number_input("Max Epochs", min_value=1, max_value=150, value=10)
+                    patience = f5.number_input("Early Stopping Patience", min_value=1, max_value=50, value=20)
+                    run_name = f6.text_input("Nama Folder Output", value="web_run_demo")
+
+                    submitted = st.form_submit_button("▶️ Mulai Training Beijing", type="primary")
+
+                if submitted:
+                    out_dir = OUTPUTS_ROOT / run_name.strip()
+                    cmd = [
+                        sys.executable,
+                        str(PROJECT_ROOT / "scripts" / "train_baseline.py"),
+                        "--config",
+                        str(PROJECT_ROOT / "configs" / "beijing_baseline.yaml"),
+                        "--variant",
+                        variant,
+                        "--humidity-feature",
+                        humidity,
+                        "--max-epochs",
+                        str(int(max_epochs)),
+                        "--patience",
+                        str(int(patience)),
+                        "--output-dir",
+                        str(out_dir),
+                    ]
+                    if data_mode == "synthetic":
+                        cmd.append("--synthetic")
+                    elif count_beijing_csvs(DATA_DIR) < 12:
+                        st.error("Dataset UCI Beijing belum lengkap. Klik tombol Download di sebelah kiri dulu.")
+                        st.stop()
+
+                    with st.spinner(f"Menjalankan training ({run_name})... mohon tunggu sampai selesai."):
+                        proc = subprocess.run(cmd, cwd=str(PROJECT_ROOT), capture_output=True, text=True)
+
+                    if proc.returncode == 0:
+                        st.success(f"Training selesai! Hasil & grafik PNG tersimpan di `{out_dir}`.")
+                        with st.expander("Lihat Log Terminal", expanded=True):
+                            st.code(proc.stdout, language="text")
+                        st.info("Klik **Refresh Daftar Hasil** di sidebar kiri untuk melihat hasil barunya.")
+                    else:
+                        st.error(f"Training gagal (exit code {proc.returncode}).")
+                        st.code(proc.stderr or proc.stdout, language="text")
+        else:
+            st.subheader("🚀 Uji / Fine-Tune Model Beijing pada Dataset Yogyakarta (`data/scrapped`)")
+            beijing_ckpt = OUTPUTS_ROOT / "beijing_baseline" / "best_model.pt"
+            if not beijing_ckpt.exists():
+                st.error("Checkpoint `outputs/beijing_baseline/best_model.pt` belum ditemukan. Latih model Beijing dulu.")
+            else:
+                with st.form("run_experiment_form_jogja"):
+                    j1, j2, j3 = st.columns(3)
+                    jogja_mode = j1.selectbox(
+                        "Mode Transfer",
+                        options=["zeroshot", "finetune"],
+                        format_func=lambda m: (
+                            "Zero-Shot (Langsung Pakai Model Beijing)"
+                            if m == "zeroshot"
+                            else "Fine-Tune (Adaptasi Model Beijing ke Jogja)"
+                        ),
+                    )
+                    jogja_epochs = j2.number_input("Max Epochs (Fine-Tune)", min_value=5, max_value=200, value=100)
+                    jogja_run_name = j3.text_input("Nama Folder Output", value="jogja_web_run")
+                    jogja_submit = st.form_submit_button("▶️ Jalankan Evaluasi Jogja", type="primary")
+
+                if jogja_submit:
+                    out_dir = OUTPUTS_ROOT / jogja_run_name.strip()
+                    cmd = [
+                        sys.executable,
+                        str(PROJECT_ROOT / "scripts" / "evaluate_jogja.py"),
+                        "--mode",
+                        jogja_mode,
+                        "--scrapped-dir",
+                        str(SCRAPPED_DIR),
+                        "--checkpoint",
+                        str(beijing_ckpt),
+                        "--max-epochs",
+                        str(int(jogja_epochs)),
+                        "--output-dir",
+                        str(out_dir),
+                    ]
+                    with st.spinner(f"Menjalankan evaluasi Yogyakarta ({jogja_mode})..."):
+                        proc = subprocess.run(cmd, cwd=str(PROJECT_ROOT), capture_output=True, text=True)
+
+                    if proc.returncode == 0:
+                        st.success(f"Selesai! Hasil tersimpan di `{out_dir}`.")
+                        with st.expander("Lihat Log Terminal", expanded=True):
+                            st.code(proc.stdout, language="text")
+                        st.info("Klik **Refresh Daftar Hasil** di sidebar kiri untuk melihat hasil barunya.")
+                    else:
+                        st.error(f"Gagal (exit code {proc.returncode}).")
+                        st.code(proc.stderr or proc.stdout, language="text")
 
 
 if __name__ == "__main__":
