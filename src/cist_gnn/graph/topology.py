@@ -90,6 +90,34 @@ def build_station_graph(
     return edge_index, adj, dist_matrix
 
 
+def build_gaussian_distance_weights(
+    coords: Sequence[tuple[float, float]],
+    sigma_km: float | None = None,
+    add_self_loops: bool = True,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Build continuous Gaussian kernel spatial weight matrix A_ij (BAB 2 Eq. 2.4 & BAB 3 Eq. 3.3).
+
+    A_ij = exp(-d(i, j)^2 / (2 * sigma^2)), with A_ii = 1.0 when add_self_loops=True.
+    Defaults sigma_km to the median pairwise off-diagonal Haversine distance.
+    """
+    dist_matrix = pairwise_haversine_matrix(coords)
+    n = dist_matrix.shape[0]
+    off_diag = dist_matrix[~np.eye(n, dtype=bool)]
+    if sigma_km is None:
+        sigma = float(np.median(off_diag)) if off_diag.size > 0 else 1.0
+    else:
+        sigma = float(sigma_km)
+    if sigma <= 1e-8:
+        sigma = 1.0
+
+    weights = np.exp(-(dist_matrix ** 2) / (2.0 * (sigma ** 2))).astype(np.float32)
+    if add_self_loops:
+        np.fill_diagonal(weights, 1.0)
+    else:
+        np.fill_diagonal(weights, 0.0)
+    return weights, dist_matrix, sigma
+
+
 def batch_edge_index(
     edge_index: torch.Tensor,
     num_nodes: int,

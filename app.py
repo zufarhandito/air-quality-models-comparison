@@ -26,6 +26,7 @@ from cist_gnn.data.stations import (
 )
 from cist_gnn.graph.topology import build_station_graph
 from cist_gnn.training.metrics import compute_regression_metrics
+from cist_gnn.visualization.dashboard_fusion import render_jogja_fusion_mode
 from cist_gnn.visualization.plots import (
     CHAUHAN_2026_BENCHMARK,
     generate_all_figures,
@@ -55,11 +56,13 @@ def infer_run_dataset(run_dir: Path) -> str:
     meta = load_json(run_dir / "run_metadata.json")
     if isinstance(meta, dict):
         ds = str(meta.get("dataset", "")).lower()
-        if ds in ("beijing", "jogja"):
+        if ds in ("beijing", "jogja", "jogja_fusion"):
             return ds
         src = str(meta.get("source", "")).lower()
         if "jogja" in src:
             return "jogja"
+    if (run_dir / "fusion_results.json").exists() or "fusion" in run_dir.name.lower():
+        return "jogja_fusion"
     if "jogja" in run_dir.name.lower():
         return "jogja"
     return "beijing"
@@ -209,15 +212,15 @@ def build_station_graph_plotly(
 def main() -> None:
     # Sidebar: Dataset Mode Switcher first!
     with st.sidebar:
-        st.header("🌐 Mode Dataset")
+        st.header("🌐 Mode Dataset & Eksperimen")
         dataset_mode = st.radio(
-            "Pilih Dataset Aktif",
-            options=["beijing", "jogja"],
-            format_func=lambda m: (
-                "🇨🇳 Beijing (UCI 12 Stasiun — Paper)"
-                if m == "beijing"
-                else "🇮🇩 Yogyakarta (Scrapped 3 Stasiun)"
-            ),
+            "Pilih Mode Aktif",
+            options=["beijing", "jogja", "jogja_fusion"],
+            format_func=lambda m: {
+                "beijing": "🇨🇳 Beijing (UCI 12 Stasiun — Paper)",
+                "jogja": "🇮🇩 Yogyakarta Transfer (Beijing → Jogja)",
+                "jogja_fusion": "🚀 Yogyakarta Future Fusion (Skripsi BAB 3)",
+            }[m],
         )
 
         st.divider()
@@ -278,6 +281,17 @@ def main() -> None:
                         f"- **Best Epoch:** `{meta.get('best_epoch', '-')}` / `{meta.get('epochs_ran', '-')}`"
                     )
                 st.markdown("\n".join(info_lines))
+
+    # Route Mode 3 directly to the dedicated BAB 3 Future Weather Fusion dashboard
+    if dataset_mode == "jogja_fusion":
+        render_jogja_fusion_mode(
+            selected_run=selected_run,
+            project_root=PROJECT_ROOT,
+            outputs_root=OUTPUTS_ROOT,
+            scrapped_dir=SCRAPPED_DIR,
+            station_graph_builder=build_station_graph_plotly,
+        )
+        return
 
     # Main Header
     if dataset_mode == "beijing":

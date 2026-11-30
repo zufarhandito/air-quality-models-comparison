@@ -212,12 +212,27 @@ At the time of this handoff, all work since commit `fd35618` is **uncommitted in
 
 ---
 
-## 8. Recommended Next Steps for the Next Agent
+## 8. Mode 3 — Yogyakarta Future Weather Fusion (BAB 3 Full Suite — IMPLEMENTED)
 
-1. **Git Commit Checkpoint:** Stage and commit the reconstructed `src/cist_gnn/data/`, `.gitignore` fix, `CIST_GNN_FutureFusion`, Yogyakarta pipeline, dashboard upgrade, tests, and `PROJECT_CONTEXT.md`.
-2. **Beijing Ablation Suite (Table 5 & 6):** Run `without_gat`, `without_gru`, and `without_feature_attention` on RTX 3060 (~5 min each) to reproduce the full Chauhan (2026) ablation table.
-3. **Wire `CIST_GNN_FutureFusion` Training Pipeline for Yogyakarta:**
-   - Build a leakage-verified data loader joining `01_pm25_observed/*_new.csv` with `02_weather_forecast/open_meteo/` (strictly enforcing `forecast_issued_at_utc <= origin_t` and `forecast_valid_utc == t + h`) + cyclical calendar features (`sin/cos hour_of_day`, `is_weekend`).
-   - Support native `num_features=4` (or `5` with `pressure_source`) for Jogja so no dead NaN pollutant channels remain, and validate with `verify_future_fusion_no_leakage()`.
-   - Compare Baseline CIST-GNN vs `CIST_GNN_FutureFusion` vs Persistence Baseline on Jogja as new scraped data accumulates.
-4. **Optional Paper Completeness:** If needed for thesis Chapter 4 comparison tables, add runnable baseline scripts for `GRU`, `LSTM`, `Random Forest`, `SVR`, `ARIMA` and a Figure 4 generator.
+Implemented end-to-end according to `dokumen_skripsi/BAB1.docx`, `BAB2_revisi.docx`, and `BAB3.docx`:
+- **Pipeline & Strict As-Of Join (`src/cist_gnn/data/jogja_fusion.py`):**
+  - 10 uniform local historical features (`PM2.5, TEMP, RH, PRES, WSPM [m/s], WD_SIN, WD_COS, STALE_FLAG, PM25_MASK, WX_MASK`); filters `estimated=True`, causal ffill ONLY for gaps `<= 3h`, **0% test target imputation**, chronological `70/15/15` split with purge gap, Train-only Z-score scaling.
+  - 15 future weather features (target-hour + interval trajectory summaries) supporting **Open-Meteo** (primary hourly as-of), **BMKG adm4** (S1 3-hourly as-of), and **Oracle** (S3 non-operational upper bound) + 6 cyclical WIB calendar features.
+- **Models (`src/cist_gnn/models/thesis_models.py` & `src/cist_gnn/graph/topology.py`):**
+  - `DistanceModulatedGATLayer` (Eq. 3.3, Gaussian kernel $\sigma = \text{median distance} = 14.71\text{ km}$: Sleman–UGM `0.957`, UGM–Prambanan `0.607`, Sleman–Prambanan `0.504`), returning `3x3` spatial attention $\alpha_{ij}$.
+  - `NodewiseFusionHead` comparing **Concatenation (Eq. 2.10)** vs **Calendar-Conditioned Gated Fusion (Eq. 2.11)** with logged adaptive gate $g \in (0, 1)^d$.
+  - All 13 BAB 3 controlled conditions (`A1_Persistence`, `A2/A3` GRU Lokal, `A4/A5` GRU Multistasiun, `B3` No-GAT, `A6/A7/A8` Binary $K_3$, `B5` Gaussian GAT).
+- **Statistics & Runner (`src/cist_gnn/training/stats.py`, `scripts/run_jogja_fusion.py`, `src/cist_gnn/visualization/fusion_plots.py`):**
+  - Multi-seed mean ± std, paired two-sided **Diebold–Mariano** test (Newey–West HAC variance up to lag $h-1$, HLN small-sample correction) + **Benjamini–Hochberg FDR** ($\alpha=0.05$), S4 interpretability JSON & 300-DPI thesis PNGs.
+- **Dashboard Mode 3 (`app.py` + `src/cist_gnn/visualization/dashboard_fusion.py`):**
+  - Sidebar radio Mode 3: `🚀 Yogyakarta Future Fusion (Skripsi BAB 3)` with 6 dedicated tabs (H1/H2 Leaderboard + DM/FDR, Multi-Horizon curves, Multi-Model WIB Overlay, S4 Gate $g$ / GAT 3×3 / Feature Attn, Graph $K_3$ vs Gaussian prior, and Browser Runner + 300-DPI PNG downloads).
+- **Pilot Suite Verified (`47/47 pytest PASSED`):**
+  - `outputs/jogja_fusion_open_meteo` (`h = 1, 3, 6, 12, 24`, 3 seeds) & `outputs/jogja_fusion_bmkg_s1` (`h = 3, 6, 12`, 3 seeds).
+  - Key pilot trends: Persistence wins short horizons (`h=1,3h`), neural models beat Persistence by 2–4 µg/m³ at `h=6,12,24h` (`A5_GRU_Multi_Future` best at `h=24h` MAE `8.71` vs Persistence `12.62`); Gated Fusion (`A8/B5g`) consistently beats Historical (`A6`) & Concat (`A7`) on CIST-GNN at `h >= 3h`.
+
+## 9. Recommended Next Steps for the Next Agent
+
+1. **Git Commit Checkpoint:** Stage and commit Mode 3 (`jogja_fusion.py`, `thesis_models.py`, `stats.py`, `run_jogja_fusion.py`, `fusion_plots.py`, `dashboard_fusion.py`, `app.py`, `test_bab3_fusion.py`, `PROJECT_CONTEXT.md`).
+2. **Accumulate Longer Jogja Scraping History (Target 1–3 Months / ~2,160h):** Re-run `scripts/run_jogja_fusion.py` with `--seeds 42 43 44 45 46` and `--horizons 1 3 6 12 24` plus S1 (`--weather-provider bmkg`), S2 (`--lookback 24`), and S3 (`--weather-provider oracle`).
+3. **Beijing Ablation Suite (Table 5 & 6):** Run `without_gat`, `without_gru`, and `without_feature_attention` on RTX 3060 (~5 min each) to reproduce the full Chauhan (2026) ablation table.
+4. **S5 DTETI Sub-Minute Telemetry:** Once internal DTETI UGM telemetry CSV (`pm1, pm10, intra-hour std`) is placed in `data/scrapped/`, add S5 sensitivity loader & runner.
