@@ -12,6 +12,13 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import torch
 from PIL import Image as PILImage
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_LEFT
@@ -28,6 +35,15 @@ from reportlab.platypus import (
     Table,
     TableStyle,
 )
+from torch.utils.data import DataLoader
+
+from cist_gnn.data.dataset import SlidingWindowSpatioTemporalDataset
+from cist_gnn.data.jogja import load_jogja_raw_tensor, scaler_from_checkpoint_dict
+from cist_gnn.data.preprocessing import impute_linear_bidirectional
+from cist_gnn.data.stations import get_jogja_coordinates
+from cist_gnn.graph.topology import build_station_graph
+from cist_gnn.models.cist_gnn import CIST_GNN
+from cist_gnn.training.metrics import compute_regression_metrics
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 OUTPUTS_ROOT = PROJECT_ROOT / "outputs"
@@ -136,6 +152,165 @@ def _header_footer(canvas, doc) -> None:
     canvas.drawString(2.1 * cm, 1.12 * cm, "CIST-GNN Thesis Experimental Report (PyTorch & PyG)")
     canvas.drawRightString(page_w - 2.1 * cm, 1.12 * cm, f"Halaman {doc.page}")
     canvas.restoreState()
+
+
+def _generate_jogja_transfer_comparison_figs(
+    station_index: int = 0,
+    dpi: int = 300,
+) -> tuple[Path, Path]:
+    """Generate (1) full 139h Fine-Tuned timeline with Train/Val/Test shading and
+    (2) apples-to-apples 19h held-out test overlay (Zero-Shot vs Fine-Tuned vs Actual)."""
+    ft_dir = OUTPUTS_ROOT / "jogja_finetuned_beijing"
+    zs_dir = OUTPUTS_ROOT / "jogja_zeroshot_beijing"
+    fig_dir = ft_dir / "figures"
+    fig_dir.mkdir(parents=True, exist_ok=True)
+
+    full_fig_path = fig_dir / "fig6_full_139h_timeline.png"
+    overlay_fig_path = fig_dir / "fig6_zeroshot_vs_finetuned_19h.png"
+
+    # Load fine-tuned checkpoint + scaler
+    ckpt = torch.load(ft_dir / "best_model.pt", map_location="cpu", weights_only=False)
+    ft_meta = _load_json(ft_dir / "run_metadata.json")
+    scaler = scaler_from_checkpoint_dict(ckpt["scaler"])
+
+    model = CIST_GNN(
+        num_features=9,
+        hidden_dim=int(ft_meta.get("hidden_dim", 128)),
+        gru_units=int(ft_meta.get("gru_units", 128)),
+        gat_heads=int(ft_meta.get("gat_heads", 4)),
+        gat_dropout=0.2,
+        gat_add_self_loops=False,
+        feature_attention_activation="softmax",
+        prediction_head_type="linear",
+        variant="full",
+    )
+    model.load_state_dict(ckpt["model_state_dict"])
+    model.eval()
+
+    # Load full 151h Jogja tensor and apply same per-station imputation + Jogja train-only scaler
+    raw_ds = load_jogja_raw_tensor(PROJECT_ROOT / "data" / "scrapped")
+    filled = raw_ds.raw_data.copy()
+    for s_idx in range(filled.shape[1]):
+        df = pd.DataFrame(filled[:, s_idx, :], columns=raw_ds.feature_names)
+        filled[:, s_idx, :] = impute_linear_bidirectional(df).to_numpy(dtype=np.float64)
+    # Fill unobserved 5 pollutant channels with 0.0 (matching train mean = 0.0)
+    filled = np.where(np.isfinite(filled), filled, 0.0)
+    norm_full = scaler.transform(filled)
+
+    lookback = int(ft_meta.get("lookback_window", 12))
+    horizon = int(ft_meta.get("forecast_horizon", 1))
+    ds_full = SlidingWindowSpatioTemporalDataset(norm_full, lookback_window=lookback, forecast_horizon=horizon)
+    loader = DataLoader(ds_full, batch_size=32, shuffle=False)
+    edge_index, _, _ = build_station_graph(get_jogja_coordinates(), threshold_km=30.0, add_self_loops=True)
+
+    preds_norm, trues_norm = [], []
+    with torch.no_grad():
+        for xb, yb in loader:
+            pb, _ = model(xb, edge_index)
+            preds_norm.append(pb.numpy())
+            trues_norm.append(yb.numpy())
+    y_pred_full = scaler.inverse_transform_target(np.concatenate(preds_norm, axis=0))[..., 0]
+    y_true_full = scaler.inverse_transform_target(np.concatenate(trues_norm, axis=0))[..., 0]
+
+    n_total_win = y_true_full.shape[0]  # 139 windows (target timesteps 12..150)
+    n_train = int(ft_meta.get("train_timesteps", 98))
+    n_val = int(ft_meta.get("val_timesteps", 22))
+    # Window index i corresponds to target_i = i + lookback.
+    # Train target ends at target_i = n_train - 1 -> win_idx = n_train - 1 - lookback
+    # Val target ends at target_i = n_train + n_val - 1 -> win_idx = n_train + n_val - 1 - lookback
+    train_end_x = max(0, n_train - lookback)
+    val_end_x = max(train_end_x, n_train + n_val - lookback)
+    # Out-of-sample test windows start strictly at target_i = n_train + n_val + lookback (so even input window is in test!)
+    test_strict_start_x = n_train + n_val
+
+    st_name = raw_ds.station_names[station_index]
+    x_full = np.arange(n_total_win)
+
+    # --- Figure A: Full 139h Fine-Tuned Timeline with Train / Val / Test shading ---
+    fig, ax = plt.subplots(figsize=(10.5, 4.1), dpi=dpi)
+    ax.axvspan(0, train_end_x, color="#d6eaf8", alpha=0.35, label="Train (In-Sample)")
+    ax.axvspan(train_end_x, test_strict_start_x, color="#fcf3cf", alpha=0.45, label="Val / Transisi")
+    ax.axvspan(test_strict_start_x, n_total_win - 1, color="#d5f5e3", alpha=0.45, label="Test Murni (19 jam akhir)")
+    ax.axvline(train_end_x, color="#2e86ab", linestyle=":", linewidth=1.2)
+    ax.axvline(test_strict_start_x, color="#1e8449", linestyle="--", linewidth=1.4)
+
+    ax.plot(x_full, y_true_full[:, station_index], label="Actual PM2.5", color="#2952a3", linewidth=1.4)
+    ax.plot(
+        x_full,
+        y_pred_full[:, station_index],
+        label="Predicted PM2.5 (Fine-Tuned)",
+        color="#d63031",
+        linestyle="--",
+        linewidth=1.5,
+    )
+    ax.set_title(
+        f"Fine-Tuned CIST-GNN Sepanjang 139 Jam — Station {station_index} ({st_name})",
+        fontsize=11.2,
+        fontweight="bold",
+        pad=10,
+    )
+    ax.set_xlabel("Time Step (Hours, sejajar dengan Grafik Zero-Shot)")
+    ax.set_ylabel("PM2.5 Concentration (µg/m³)")
+    ax.set_xlim(0, n_total_win - 1)
+    ax.grid(True, linestyle="--", alpha=0.35)
+    ax.legend(loc="upper right", fontsize=8.0, ncol=2)
+    fig.tight_layout()
+    fig.savefig(full_fig_path, dpi=dpi, bbox_inches="tight")
+    plt.close(fig)
+
+    # --- Figure B: Apples-to-Apples 19h Held-Out Test Overlay (Zero-Shot vs Fine-Tuned vs Actual) ---
+    zs_npz = np.load(zs_dir / "test_predictions.npz", allow_pickle=False)
+    ft_npz = np.load(ft_dir / "test_predictions.npz", allow_pickle=False)
+    y_true_19 = ft_npz["y_true"][:, station_index]
+    y_ft_19 = ft_npz["y_pred"][:, station_index]
+    # Last 19 windows of Zero-Shot correspond 1-to-1 with the 19 held-out test windows of Fine-Tuned
+    y_zs_19 = zs_npz["y_pred"][-len(y_true_19) :, station_index]
+    ts_wib = [str(t).replace("2026-", "").replace(" WIB", "") for t in ft_npz["timestamps_wib"].tolist()]
+
+    m_zs = compute_regression_metrics(y_true_19, y_zs_19)
+    m_ft = compute_regression_metrics(y_true_19, y_ft_19)
+
+    fig2, ax2 = plt.subplots(figsize=(10.5, 4.1), dpi=dpi)
+    x19 = np.arange(len(y_true_19))
+    ax2.plot(x19, y_true_19, marker="o", markersize=4, label="Actual PM2.5 (Observasi)", color="#1f2937", linewidth=2.1)
+    ax2.plot(
+        x19,
+        y_zs_19,
+        marker="s",
+        markersize=3.8,
+        linestyle=":",
+        color="#e67e22",
+        linewidth=1.8,
+        label=f"Zero-Shot Beijing (MAE={m_zs['mae']:.2f} µg/m³)",
+    )
+    ax2.plot(
+        x19,
+        y_ft_19,
+        marker="^",
+        markersize=4,
+        linestyle="--",
+        color="#16a085",
+        linewidth=1.9,
+        label=f"Fine-Tuned Jogja (MAE={m_ft['mae']:.2f} µg/m³)",
+    )
+    ax2.set_title(
+        f"Perbandingan Langsung 19 Jam Uji Terakhir (Out-of-Sample) — Station {station_index} ({st_name})",
+        fontsize=11.0,
+        fontweight="bold",
+        pad=10,
+    )
+    ax2.set_xlabel("Waktu Uji (WIB)")
+    ax2.set_ylabel("PM2.5 Concentration (µg/m³)")
+    tick_idx = list(range(0, len(ts_wib), 3))
+    ax2.set_xticks(tick_idx)
+    ax2.set_xticklabels([ts_wib[i] for i in tick_idx], rotation=20, ha="right", fontsize=8.3)
+    ax2.grid(True, linestyle="--", alpha=0.35)
+    ax2.legend(loc="best", fontsize=8.8)
+    fig2.tight_layout()
+    fig2.savefig(overlay_fig_path, dpi=dpi, bbox_inches="tight")
+    plt.close(fig2)
+
+    return full_fig_path, overlay_fig_path
 
 
 def build_report(output_pdf: Path = DEFAULT_PDF_PATH) -> Path:
@@ -590,13 +765,15 @@ def build_report(output_pdf: Path = DEFAULT_PDF_PATH) -> Path:
         )
     )
 
+    full_ft_fig, overlay_19h_fig = _generate_jogja_transfer_comparison_figs(station_index=0, dpi=300)
+
     story.append(PageBreak())
     story.append(
         KeepTogether(
             [
-                _scaled_image(zs_fig_dir / "fig6_prediction_vs_actual.png", max_width_cm=16.5, max_height_cm=6.0),
+                _scaled_image(zs_fig_dir / "fig6_prediction_vs_actual.png", max_width_cm=16.2, max_height_cm=5.2),
                 Paragraph(
-                    "Gambar 6. Eksperimen 2A (Zero-Shot): garis prediksi model Beijing melayang +21.6 ug/m3 di atas aktual BMKG Sleman.",
+                    "Gambar 6. Eksperimen 2A (Zero-Shot, 139 jam): prediksi model Beijing melayang +21.6 ug/m3 di atas aktual BMKG Sleman.",
                     s_caption,
                 ),
             ]
@@ -605,9 +782,22 @@ def build_report(output_pdf: Path = DEFAULT_PDF_PATH) -> Path:
     story.append(
         KeepTogether(
             [
-                _scaled_image(ft_fig_dir / "fig6_prediction_vs_actual.png", max_width_cm=16.5, max_height_cm=6.0),
+                _scaled_image(full_ft_fig, max_width_cm=16.2, max_height_cm=5.2),
                 Paragraph(
-                    "Gambar 7. Eksperimen 2B (Fine-Tuned): bias skala hilang dan kurva prediksi turun mengikuti dinamika aktual BMKG Sleman.",
+                    "Gambar 7. Eksperimen 2B (Fine-Tuned, 139 jam sejajar Gambar 6): bias skala langsung hilang; "
+                    "arsiran biru = Train (in-sample), kuning = Val/Transisi, hijau = Test Murni (19 jam akhir out-of-sample).",
+                    s_caption,
+                ),
+            ]
+        )
+    )
+    story.append(
+        KeepTogether(
+            [
+                _scaled_image(overlay_19h_fig, max_width_cm=16.2, max_height_cm=5.2),
+                Paragraph(
+                    "Gambar 8. Perbandingan apples-to-apples pada 19 jam uji murni (out-of-sample) yang 100% identik: "
+                    "Zero-Shot Beijing (oranye) vs Fine-Tuned Jogja (hijau) vs Aktual (hitam).",
                     s_caption,
                 ),
             ]
@@ -742,7 +932,7 @@ def build_report(output_pdf: Path = DEFAULT_PDF_PATH) -> Path:
             [
                 _scaled_image(om_fig_dir / "fig_multi_horizon_comparison.png", max_width_cm=16.2, max_height_cm=6.2),
                 Paragraph(
-                    "Gambar 8. Kurva MAE dan RMSE lintas horizon (+1 s.d. +24 jam) pada dataset Yogyakarta + Open-Meteo.",
+                    "Gambar 9. Kurva MAE dan RMSE lintas horizon (+1 s.d. +24 jam) pada dataset Yogyakarta + Open-Meteo.",
                     s_caption,
                 ),
             ]
@@ -753,7 +943,7 @@ def build_report(output_pdf: Path = DEFAULT_PDF_PATH) -> Path:
             [
                 _scaled_image(om_fig_dir / "fig_s4_interpretability.png", max_width_cm=16.2, max_height_cm=6.0),
                 Paragraph(
-                    "Gambar 9. Interpretabilitas S4: Gerbang fusi adaptif g lintas horizon (kiri) dan matriks perhatian spasial "
+                    "Gambar 10. Interpretabilitas S4: Gerbang fusi adaptif g lintas horizon (kiri) dan matriks perhatian spasial "
                     "3x3 Distance-Modulated Gaussian GAT pada h=+24 jam (kanan).",
                     s_caption,
                 ),
