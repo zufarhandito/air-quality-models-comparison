@@ -17,7 +17,7 @@ from cist_gnn.data.stations import (
     get_beijing_coordinates,
     get_jogja_coordinates,
 )
-from cist_gnn.graph.topology import build_station_graph
+from cist_gnn.graph.topology import build_distance_adjacency
 
 # Official test-set benchmarks reported in Chauhan et al. (2026, Table 4 & Table 6)
 CHAUHAN_2026_BENCHMARK: dict[str, dict[str, float]] = {
@@ -44,7 +44,7 @@ def plot_station_graph(
     is_jogja = dataset.lower() == "jogja"
     stations = JOGJA_STATIONS if is_jogja else BEIJING_STATIONS
     coords = get_jogja_coordinates() if is_jogja else get_beijing_coordinates()
-    _, adj, dist = build_station_graph(coords, threshold_km=threshold_km, add_self_loops=False)
+    adj, dist = build_distance_adjacency(coords, threshold_km=threshold_km, add_self_loops=False)
     lats = np.array([lat for lat, _ in coords])
     lons = np.array([lon for _, lon in coords])
 

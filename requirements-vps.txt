@@ -1,0 +1,10 @@
+# Lightweight dependencies for CPU VPS deployment (Dashboard + Pure-PyTorch Live Inference)
+# Install PyTorch CPU-only first:
+#   pip install --index-url https://download.pytorch.org/whl/cpu torch
+numpy>=1.26.0
+pandas>=2.1.0
+pyyaml>=6.0.1
+requests>=2.31.0
+matplotlib>=3.8.0
+plotly>=5.20.0
+streamlit>=1.35.0

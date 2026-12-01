@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import torch
 import torch.nn as nn
-from torch_geometric.nn import GATConv
+
+try:
+    from torch_geometric.nn import GATConv
+except ImportError:  # pragma: no cover - allows pure-PyTorch BAB 3 models on lightweight VPS
+    GATConv = None  # type: ignore[assignment,misc]
 
 from cist_gnn.config import FeatureAttentionActivation, ModelVariant, PredictionHeadType
 from cist_gnn.graph.topology import batch_edge_index
@@ -60,6 +64,11 @@ class SpatialGATModule(nn.Module):
         add_self_loops: bool = False,
     ) -> None:
         super().__init__()
+        if GATConv is None:
+            raise ImportError(
+                "torch-geometric is required for SpatialGATModule (CIST_GNN baseline). "
+                "Install torch-geometric or use pure-PyTorch BAB 3 models in thesis_models.py."
+            )
         self.gat = GATConv(
             in_channels=in_features,
             out_channels=hidden_dim,

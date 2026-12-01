@@ -123,6 +123,23 @@ class FeatureBlockScaler:
             + float(self.mean[channel_pos])
         )
 
+    def to_dict(self) -> dict[str, object]:
+        assert self.mean is not None and self.std is not None
+        return {
+            "scale_indices": list(self.scale_indices),
+            "eps": float(self.eps),
+            "mean": self.mean.tolist(),
+            "std": self.std.tolist(),
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, object]) -> FeatureBlockScaler:
+        indices = tuple(int(i) for i in payload["scale_indices"])  # type: ignore[arg-type]
+        scaler = cls(scale_indices=indices, eps=float(payload.get("eps", 1e-8)))
+        scaler.mean = np.asarray(payload["mean"], dtype=np.float64)
+        scaler.std = np.asarray(payload["std"], dtype=np.float64)
+        return scaler
+
 
 @dataclass
 class PreparedJogjaFusionData:
@@ -177,11 +194,51 @@ def _calendar_features_for_timestamp(ts_utc: pd.Timestamp) -> np.ndarray:
     return np.array([h_sin, h_cos, d_sin, d_cos, m_sin, m_cos], dtype=np.float64)
 
 
+def _resolve_station_csv(data_dir: Path, csv_filename: str) -> Path:
+    """Resolve station CSV across both Drive/scrapped (`01_pm25_observed/*_new.csv`) and VPS (`*.csv`) layouts."""
+    alt_filename = csv_filename.replace("_new.csv", ".csv")
+    candidates = [
+        data_dir / "01_pm25_observed" / csv_filename,
+        data_dir / "01_pm25_observed" / alt_filename,
+        data_dir / csv_filename,
+        data_dir / alt_filename,
+    ]
+    for cand in candidates:
+        if cand.exists():
+            return cand
+    tried = ", ".join(str(c) for c in candidates)
+    raise FileNotFoundError(f"Missing station CSV (tried: {tried})")
+
+
+def _resolve_open_meteo_dir(data_dir: Path) -> Path:
+    for cand in (
+        data_dir / "02_weather_forecast" / "open_meteo",
+        data_dir / "weather_forecast" / "open_meteo",
+        data_dir / "open_meteo",
+    ):
+        if cand.exists():
+            return cand
+    raise FileNotFoundError(f"Open-Meteo folder not found under {data_dir.resolve()}")
+
+
+def _resolve_bmkg_dir(data_dir: Path) -> Path:
+    for cand in (
+        data_dir / "02_weather_forecast" / "bmkg",
+        data_dir / "weather_forecast" / "bmkg",
+        data_dir / "bmkg",
+    ):
+        if cand.exists():
+            return cand
+    raise FileNotFoundError(f"BMKG folder not found under {data_dir.resolve()}")
+
+
 def _load_observed_hourly_grid(
     scrapped_dir: Path,
     max_causal_ffill_hours: int = 3,
 ) -> tuple[pd.DatetimeIndex, np.ndarray, np.ndarray, np.ndarray, dict[str, object]]:
     """Load 3 Yogyakarta IQAir CSVs with strict causal missing-data rules (§3.4.1).
+
+    Supports both `data/scrapped/01_pm25_observed/*_new.csv` and VPS `/home/iqair/iqair-collector/data/*.csv`.
 
     Returns:
       - hourly_index (UTC DatetimeIndex)
@@ -190,10 +247,6 @@ def _load_observed_hourly_grid(
       - hist_valid_mask [T] bool (True if all 3 stations have finite historical inputs at step t)
       - quality_audit dict
     """
-    obs_dir = scrapped_dir / "01_pm25_observed"
-    if not obs_dir.exists():
-        raise FileNotFoundError(f"Observed PM2.5 folder not found: {obs_dir.resolve()}")
-
     frames: list[pd.DataFrame] = []
     starts: list[pd.Timestamp] = []
     ends: list[pd.Timestamp] = []
@@ -201,9 +254,7 @@ def _load_observed_hourly_grid(
     estimated_filtered: dict[str, int] = {}
 
     for st in JOGJA_STATIONS:
-        csv_path = obs_dir / st.csv_filename
-        if not csv_path.exists():
-            raise FileNotFoundError(f"Missing station CSV: {csv_path.resolve()}")
+        csv_path = _resolve_station_csv(scrapped_dir, st.csv_filename)
         df = pd.read_csv(csv_path)
         df["ts"] = pd.to_datetime(df["interval_start_utc"], utc=True)
 
@@ -278,7 +329,7 @@ def _load_observed_hourly_grid(
 
 def _load_open_meteo_index(scrapped_dir: Path) -> dict[str, dict[pd.Timestamp, pd.DataFrame]]:
     """Index Open-Meteo forecasts by station_id -> issue_hour_utc -> DataFrame indexed by valid_utc."""
-    om_dir = scrapped_dir / "02_weather_forecast" / "open_meteo"
+    om_dir = _resolve_open_meteo_dir(scrapped_dir)
     files = sorted(om_dir.rglob("*.csv"))
     if not files:
         raise FileNotFoundError(f"No Open-Meteo CSVs found under {om_dir.resolve()}")
@@ -299,7 +350,7 @@ def _load_open_meteo_index(scrapped_dir: Path) -> dict[str, dict[pd.Timestamp, p
 
 
 def _load_bmkg_table(scrapped_dir: Path) -> pd.DataFrame:
-    bmkg_dir = scrapped_dir / "02_weather_forecast" / "bmkg"
+    bmkg_dir = _resolve_bmkg_dir(scrapped_dir)
     files = sorted(bmkg_dir.rglob("*.csv"))
     if not files:
         raise FileNotFoundError(f"No BMKG CSVs found under {bmkg_dir.resolve()}")
@@ -712,4 +763,138 @@ def create_jogja_fusion_dataloaders(
         DataLoader(JogjaFusionTorchDataset(data.train), batch_size=batch_size, shuffle=True),
         DataLoader(JogjaFusionTorchDataset(data.val), batch_size=batch_size, shuffle=False),
         DataLoader(JogjaFusionTorchDataset(data.test), batch_size=batch_size, shuffle=False),
+    )
+
+
+@dataclass
+class LiveJogjaFusionInputs:
+    """Latest real-time inference window for Yogyakarta operational forecasting."""
+
+    origin_utc: pd.Timestamp
+    origin_wib: str
+    x_hist_raw: np.ndarray                         # [N, L, F_hist]
+    current_pm25: np.ndarray                       # [N] latest PM2.5 at origin
+    current_weather: dict[str, dict[str, float]]   # per-station TEMP, RH, PRES, WSPM, STALE_FLAG
+    recent_timestamps_utc: list[str]
+    recent_timestamps_wib: list[str]
+    recent_pm25_raw: np.ndarray                    # [H_rec, N] (NaN where raw missing)
+    recent_pm25_filled: np.ndarray                 # [H_rec, N] (causally filled)
+    future_by_horizon: dict[int, dict[str, object]]  # h -> {w_future_raw [N,15], c_calendar [N,6], target_utc, target_wib, issued_utc, issued_wib}
+    station_names: list[str]
+    audit: dict[str, object]
+
+
+def prepare_jogja_live_inputs(
+    data_dir: str | Path,
+    horizons: list[int],
+    lookback_window: int = 12,
+    weather_provider: WeatherProvider = "open_meteo",
+    max_causal_ffill_hours: int = 3,
+    history_hours: int = 24,
+    max_vintage_age_hours: int = 12,
+) -> LiveJogjaFusionInputs:
+    """Build the latest causally valid live inference window from scraped VPS/local CSVs."""
+    base = Path(data_dir)
+    hourly_index, hist_arr, raw_pm25, hist_valid_mask, obs_audit = _load_observed_hourly_grid(
+        base, max_causal_ffill_hours=max_causal_ffill_hours
+    )
+
+    if weather_provider == "open_meteo":
+        om_index = _load_open_meteo_index(base)
+        bmkg_df = pd.DataFrame()
+    elif weather_provider == "bmkg":
+        om_index = {}
+        bmkg_df = _load_bmkg_table(base)
+    else:
+        raise ValueError("Live operational inference only supports 'open_meteo' or 'bmkg'.")
+
+    # Find latest origin_idx where the entire lookback window [origin-L+1 .. origin] is finite
+    t_len = len(hourly_index)
+    chosen_origin: int | None = None
+    for idx in range(t_len - 1, lookback_window - 2, -1):
+        start_idx = idx - lookback_window + 1
+        if hist_valid_mask[start_idx : idx + 1].all():
+            chosen_origin = idx
+            break
+    if chosen_origin is None:
+        raise ValueError(
+            f"No complete {lookback_window}-hour observation window found in {base.resolve()}."
+        )
+
+    origin_t = hourly_index[chosen_origin]
+    start_idx = chosen_origin - lookback_window + 1
+    x_hist_raw = np.transpose(hist_arr[start_idx : chosen_origin + 1], (1, 0, 2)).copy()  # [N, L, F_hist]
+
+    station_names = get_jogja_station_names()
+    current_pm25 = hist_arr[chosen_origin, :, 0].copy()
+    current_weather: dict[str, dict[str, float]] = {}
+    for s_idx, sname in enumerate(station_names):
+        current_weather[sname] = {
+            "pm25": float(hist_arr[chosen_origin, s_idx, 0]),
+            "temp_c": float(hist_arr[chosen_origin, s_idx, 1]),
+            "rh_pct": float(hist_arr[chosen_origin, s_idx, 2]),
+            "pres_hpa": float(hist_arr[chosen_origin, s_idx, 3]),
+            "wspm_ms": float(hist_arr[chosen_origin, s_idx, 4]),
+            "stale_flag": float(hist_arr[chosen_origin, s_idx, 7]),
+            "pm25_imputed": float(hist_arr[chosen_origin, s_idx, 8]),
+        }
+
+    rec_start = max(0, chosen_origin - history_hours + 1)
+    rec_slice = slice(rec_start, chosen_origin + 1)
+    rec_ts = hourly_index[rec_slice]
+    recent_timestamps_utc = [ts.isoformat() for ts in rec_ts]
+    recent_timestamps_wib = [ts.tz_convert("Asia/Jakarta").strftime("%Y-%m-%d %H:%M WIB") for ts in rec_ts]
+
+    future_by_horizon: dict[int, dict[str, object]] = {}
+    for h in sorted(set(int(x) for x in horizons)):
+        target_t = origin_t + pd.Timedelta(hours=h)
+        if weather_provider == "open_meteo":
+            fut = _extract_open_meteo_future_vector(
+                om_index, origin_t, h, max_vintage_age_hours=max_vintage_age_hours
+            )
+        else:
+            fut = _extract_bmkg_future_vector(bmkg_df, origin_t, h)
+        if fut is None:
+            continue
+        w_vec, issued_t = fut
+        if not np.isfinite(w_vec).all():
+            continue
+
+        cal_vec = np.broadcast_to(
+            _calendar_features_for_timestamp(target_t)[None, :],
+            (len(JOGJA_STATIONS), len(CALENDAR_FEATURE_NAMES)),
+        ).copy()
+        future_by_horizon[h] = {
+            "w_future_raw": w_vec,
+            "c_calendar": cal_vec,
+            "target_utc": target_t.isoformat(),
+            "target_wib": target_t.tz_convert("Asia/Jakarta").strftime("%Y-%m-%d %H:%M WIB"),
+            "issued_utc": issued_t.isoformat(),
+            "issued_wib": issued_t.tz_convert("Asia/Jakarta").strftime("%Y-%m-%d %H:%M WIB"),
+        }
+
+    if not future_by_horizon:
+        raise ValueError(
+            f"No valid future weather forecasts found as-of {origin_t} for horizons={horizons} "
+            f"using provider={weather_provider!r}."
+        )
+
+    return LiveJogjaFusionInputs(
+        origin_utc=origin_t,
+        origin_wib=origin_t.tz_convert("Asia/Jakarta").strftime("%Y-%m-%d %H:%M WIB"),
+        x_hist_raw=x_hist_raw,
+        current_pm25=current_pm25,
+        current_weather=current_weather,
+        recent_timestamps_utc=recent_timestamps_utc,
+        recent_timestamps_wib=recent_timestamps_wib,
+        recent_pm25_raw=raw_pm25[rec_slice].copy(),
+        recent_pm25_filled=hist_arr[rec_slice, :, 0].copy(),
+        future_by_horizon=future_by_horizon,
+        station_names=station_names,
+        audit={
+            **obs_audit,
+            "latest_aligned_utc": hourly_index[-1].isoformat(),
+            "chosen_origin_utc": origin_t.isoformat(),
+            "origin_lag_hours_from_latest": int((t_len - 1) - chosen_origin),
+        },
     )

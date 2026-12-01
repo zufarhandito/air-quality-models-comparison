@@ -1,0 +1,24 @@
+[Unit]
+Description=CIST-GNN Interactive Thesis & Live Forecast Dashboard (Streamlit)
+After=network-online.target iqair-pilot.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=iqair
+Group=iqair
+WorkingDirectory=/home/iqair/chauhanreplica
+Environment=CIST_READ_ONLY=1
+Environment=CIST_JOGJA_DATA_DIR=/home/iqair/iqair-collector/data
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/iqair/chauhanreplica/.venv/bin/streamlit run app.py \
+    --server.address 0.0.0.0 \
+    --server.port 8501 \
+    --server.headless true \
+    --browser.gatherUsageStats false
+Restart=always
+RestartSec=5
+MemoryMax=700M
+
+[Install]
+WantedBy=multi-user.target

@@ -28,6 +28,7 @@ def render_jogja_fusion_mode(
     outputs_root: Path,
     scrapped_dir: Path,
     station_graph_builder,
+    read_only: bool = False,
 ) -> None:
     """Render the complete 6-tab BAB 3 Future Weather Fusion dashboard."""
     st.title("🚀 CIST-GNN Future Weather Fusion — Yogyakarta (Skripsi BAB 3)")
@@ -480,6 +481,13 @@ def render_jogja_fusion_mode(
 
         st.divider()
         st.subheader("🚀 Jalankan Suite Eksperimen BAB 3 Langsung dari Web")
+        if read_only:
+            st.info(
+                "🔒 **Mode Demo Publik (`CIST_READ_ONLY=1`):** Training dinonaktifkan di server ini untuk "
+                "menjaga kestabilan RAM/CPU VPS. Semua hasil eksperimen, grafik 300 DPI, dan prediksi live "
+                "tetap dapat dieksplorasi secara penuh."
+            )
+            return
         with st.form("run_bab3_fusion_form"):
             r1, r2, r3 = st.columns(3)
             provider_sel = r1.selectbox(

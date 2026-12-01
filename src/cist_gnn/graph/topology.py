@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Sequence
+from typing import TYPE_CHECKING, Sequence
 
 import numpy as np
-import torch
+
+if TYPE_CHECKING:
+    import torch
 
 EARTH_RADIUS_KM = 6371.0
 
@@ -67,6 +69,8 @@ def build_distance_adjacency(
 
 def adjacency_to_edge_index(adj: np.ndarray | torch.Tensor) -> torch.Tensor:
     """Convert adjacency matrix [N, N] into PyG sparse COO edge_index [2, E] (Spec Section 3.2)."""
+    import torch
+
     adj_tensor = torch.as_tensor(adj, dtype=torch.float32)
     if adj_tensor.ndim != 2 or adj_tensor.shape[0] != adj_tensor.shape[1]:
         raise ValueError(f"Adjacency matrix must be square [N, N], got {tuple(adj_tensor.shape)}")
@@ -128,6 +132,8 @@ def batch_edge_index(
     Each snapshot g in [0, num_graphs - 1] receives node index offset g * num_nodes so that
     GATConv aggregates edges independently within every (batch, timestep) graph snapshot.
     """
+    import torch
+
     if edge_index.ndim != 2 or edge_index.shape[0] != 2:
         raise ValueError(f"edge_index must have shape [2, E], got {tuple(edge_index.shape)}")
     if num_graphs == 1:

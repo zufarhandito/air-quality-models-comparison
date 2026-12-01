@@ -162,6 +162,7 @@ def _train_single_seed(
         "seed": seed,
         "best_epoch": best_epoch,
         "param_count": param_count,
+        "state_dict": {k: v.detach().cpu() for k, v in best_state.items()},
         "overall": overall,
         "per_station": per_station,
         "y_pred_unscaled": y_pred_unscaled,
@@ -207,6 +208,13 @@ def parse_args() -> argparse.Namespace:
         help="Random seeds for multi-seed mean +/- std (Table 3.3 recommends 5 seeds).",
     )
     parser.add_argument("--output-dir", type=Path, default=Path("outputs/jogja_fusion_open_meteo"))
+    parser.add_argument(
+        "--checkpoint-models",
+        type=str,
+        nargs="*",
+        default=["B5_CIST_Gauss_Gated"],
+        help="Model keys whose ensemble checkpoints + scalers are saved to <output-dir>/checkpoints/ for live inference.",
+    )
     parser.add_argument("--device", type=str, default="auto")
     return parser.parse_args()
 
@@ -380,6 +388,43 @@ def main() -> None:
                 }
             if s4_entry:
                 s4_interpretability["by_horizon"][str(h)][model_key] = s4_entry
+
+            # Save compact ensemble checkpoint + scalers for operational live forecasting
+            if args.checkpoint_models and model_key in args.checkpoint_models:
+                ckpt_dir = out_dir / "checkpoints"
+                ckpt_dir.mkdir(parents=True, exist_ok=True)
+                ckpt_payload = {
+                    "model_key": model_key,
+                    "label": spec["label"],
+                    "horizon": int(h),
+                    "lookback_window": int(args.lookback),
+                    "weather_provider": args.weather_provider,
+                    "model_kwargs": {
+                        "num_stations": len(data.station_names),
+                        "num_hist_features": len(data.hist_feature_names),
+                        "num_future_features": len(data.future_feature_names),
+                        "num_calendar_features": len(data.calendar_feature_names),
+                        "hidden_dim": int(args.hidden_dim),
+                        "gat_heads": int(args.gat_heads),
+                        "dropout": float(args.dropout),
+                    },
+                    "seeds": [int(r["seed"]) for r in seed_runs],
+                    "seed_states": [r["state_dict"] for r in seed_runs],
+                    "hist_scaler": data.hist_scaler.to_dict(),
+                    "future_scaler": data.future_scaler.to_dict(),
+                    "graph_mode": spec["graph"],
+                    "adj_weights": (
+                        gauss_weights if spec["graph"] == "gaussian_gat" else binary_weights
+                    ).tolist(),
+                    "gaussian_sigma_km": float(sigma_km),
+                    "station_names": list(data.station_names),
+                    "hist_feature_names": list(data.hist_feature_names),
+                    "future_feature_names": list(data.future_feature_names),
+                    "calendar_feature_names": list(data.calendar_feature_names),
+                    "train_time_range_wib": data.time_range_wib,
+                    "test_metrics": horizon_models[model_key]["overall"],
+                }
+                torch.save(ckpt_payload, ckpt_dir / f"{model_key}_h{h}.pt")
 
             print(
                 f"  {model_key:22s} | MAE={np.mean(maes):.3f}±{np.std(maes):.2f} | "

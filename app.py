@@ -7,6 +7,7 @@ Run from D:\\Zufar\\projects\\chauhanreplica:
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -24,9 +25,10 @@ from cist_gnn.data.stations import (
     get_beijing_coordinates,
     get_jogja_coordinates,
 )
-from cist_gnn.graph.topology import build_station_graph
+from cist_gnn.graph.topology import build_distance_adjacency
 from cist_gnn.training.metrics import compute_regression_metrics
 from cist_gnn.visualization.dashboard_fusion import render_jogja_fusion_mode
+from cist_gnn.visualization.dashboard_live import render_jogja_live_mode
 from cist_gnn.visualization.plots import (
     CHAUHAN_2026_BENCHMARK,
     generate_all_figures,
@@ -36,7 +38,18 @@ from cist_gnn.visualization.plots import (
 PROJECT_ROOT = Path(__file__).resolve().parent
 OUTPUTS_ROOT = PROJECT_ROOT / "outputs"
 DATA_DIR = PROJECT_ROOT / "data" / "beijing"
-SCRAPPED_DIR = PROJECT_ROOT / "data" / "scrapped"
+_DEFAULT_VPS_DATA = Path("/home/iqair/iqair-collector/data")
+_ENV_JOGJA_DIR = os.environ.get("CIST_JOGJA_DATA_DIR", "").strip()
+if _ENV_JOGJA_DIR:
+    SCRAPPED_DIR = Path(_ENV_JOGJA_DIR)
+elif (PROJECT_ROOT / "data" / "scrapped").exists():
+    SCRAPPED_DIR = PROJECT_ROOT / "data" / "scrapped"
+elif _DEFAULT_VPS_DATA.exists():
+    SCRAPPED_DIR = _DEFAULT_VPS_DATA
+else:
+    SCRAPPED_DIR = PROJECT_ROOT / "data" / "scrapped"
+
+READ_ONLY_MODE = os.environ.get("CIST_READ_ONLY", "0").strip().lower() in ("1", "true", "yes")
 
 st.set_page_config(
     page_title="CIST-GNN Dashboard — Beijing & Yogyakarta",
@@ -88,14 +101,26 @@ def count_beijing_csvs(data_dir: Path) -> int:
 
 
 def count_jogja_csvs(scrapped_dir: Path) -> tuple[int, int]:
-    obs_dir = scrapped_dir / "01_pm25_observed"
-    obs_count = (
-        sum(1 for s in JOGJA_STATIONS if (obs_dir / s.csv_filename).exists())
-        if obs_dir.exists()
-        else 0
-    )
-    om_dir = scrapped_dir / "02_weather_forecast" / "open_meteo"
-    om_count = len(list(om_dir.rglob("*.csv"))) if om_dir.exists() else 0
+    obs_count = 0
+    if scrapped_dir.exists():
+        for s in JOGJA_STATIONS:
+            alt = s.csv_filename.replace("_new.csv", ".csv")
+            if (
+                (scrapped_dir / "01_pm25_observed" / s.csv_filename).exists()
+                or (scrapped_dir / "01_pm25_observed" / alt).exists()
+                or (scrapped_dir / s.csv_filename).exists()
+                or (scrapped_dir / alt).exists()
+            ):
+                obs_count += 1
+    om_count = 0
+    for cand in (
+        scrapped_dir / "02_weather_forecast" / "open_meteo",
+        scrapped_dir / "weather_forecast" / "open_meteo",
+        scrapped_dir / "open_meteo",
+    ):
+        if cand.exists():
+            om_count = len(list(cand.rglob("*.csv")))
+            break
     return obs_count, om_count
 
 
@@ -106,7 +131,7 @@ def build_station_graph_plotly(
     is_jogja = dataset_mode == "jogja"
     stations = JOGJA_STATIONS if is_jogja else BEIJING_STATIONS
     coords = get_jogja_coordinates() if is_jogja else get_beijing_coordinates()
-    _, adj, dist = build_station_graph(coords, threshold_km=threshold_km, add_self_loops=False)
+    adj, dist = build_distance_adjacency(coords, threshold_km=threshold_km, add_self_loops=False)
     lats = [c[0] for c in coords]
     lons = [c[1] for c in coords]
 
@@ -211,39 +236,50 @@ def build_station_graph_plotly(
 
 def main() -> None:
     # Sidebar: Dataset Mode Switcher first!
+    live_available = (OUTPUTS_ROOT / "live_jogja" / "latest_forecast.json").exists()
+    mode_options = ["jogja_live", "jogja_fusion", "beijing", "jogja"] if live_available else [
+        "beijing",
+        "jogja",
+        "jogja_fusion",
+        "jogja_live",
+    ]
     with st.sidebar:
         st.header("🌐 Mode Dataset & Eksperimen")
+        if READ_ONLY_MODE:
+            st.caption("🔒 Mode Demo Publik (Read-Only)")
         dataset_mode = st.radio(
             "Pilih Mode Aktif",
-            options=["beijing", "jogja", "jogja_fusion"],
+            options=mode_options,
             format_func=lambda m: {
+                "jogja_live": "🟢 Live Monitoring & Forecast Jogja",
+                "jogja_fusion": "🚀 Yogyakarta Future Fusion (Skripsi BAB 3)",
                 "beijing": "🇨🇳 Beijing (UCI 12 Stasiun — Paper)",
                 "jogja": "🇮🇩 Yogyakarta Transfer (Beijing → Jogja)",
-                "jogja_fusion": "🚀 Yogyakarta Future Fusion (Skripsi BAB 3)",
             }[m],
         )
 
         st.divider()
-        st.header("⚙️ Kontrol Eksperimen")
-        runs = discover_run_dirs(OUTPUTS_ROOT, dataset_mode=dataset_mode)
-
         selected_run: Path | None = None
-        if runs:
-            selected_run = st.selectbox(
-                "Pilih Folder Hasil Eksperimen",
-                options=runs,
-                format_func=lambda p: p.name,
-            )
-        else:
-            st.warning(
-                f"Belum ada folder hasil untuk mode **{dataset_mode}** di `outputs/`. "
-                "Jalankan evaluasi/training di tab **Jalankan & Ekspor**."
-            )
+        if dataset_mode != "jogja_live":
+            st.header("⚙️ Kontrol Eksperimen")
+            runs = discover_run_dirs(OUTPUTS_ROOT, dataset_mode=dataset_mode)
 
-        if st.button("🔄 Refresh Daftar Hasil", width="stretch"):
-            st.rerun()
+            if runs:
+                selected_run = st.selectbox(
+                    "Pilih Folder Hasil Eksperimen",
+                    options=runs,
+                    format_func=lambda p: p.name,
+                )
+            else:
+                st.warning(
+                    f"Belum ada folder hasil untuk mode **{dataset_mode}** di `outputs/`. "
+                    "Jalankan evaluasi/training di tab **Jalankan & Ekspor**."
+                )
 
-        st.divider()
+            if st.button("🔄 Refresh Daftar Hasil", width="stretch"):
+                st.rerun()
+
+            st.divider()
         if dataset_mode == "beijing":
             csv_count = count_beijing_csvs(DATA_DIR)
             st.subheader("📦 Status Dataset UCI Beijing")
@@ -256,10 +292,10 @@ def main() -> None:
             st.subheader("📦 Status Dataset Yogyakarta")
             if obs_count == 3:
                 st.success(
-                    f"Siap: {obs_count}/3 stasiun PM2.5 + {om_count} file Open-Meteo di `data/scrapped`"
+                    f"Siap: {obs_count}/3 stasiun PM2.5 + {om_count} file Open-Meteo di `{SCRAPPED_DIR}`"
                 )
             else:
-                st.warning(f"Ditemukan {obs_count}/3 CSV observasi di `data/scrapped/01_pm25_observed`")
+                st.warning(f"Ditemukan {obs_count}/3 CSV observasi di `{SCRAPPED_DIR}`")
 
         if selected_run is not None:
             meta = load_json(selected_run / "run_metadata.json")
@@ -282,6 +318,16 @@ def main() -> None:
                     )
                 st.markdown("\n".join(info_lines))
 
+    # Route Mode 4 to Live Monitoring & Operational Forecast
+    if dataset_mode == "jogja_live":
+        render_jogja_live_mode(
+            outputs_root=OUTPUTS_ROOT,
+            project_root=PROJECT_ROOT,
+            jogja_data_dir=SCRAPPED_DIR,
+            read_only=READ_ONLY_MODE,
+        )
+        return
+
     # Route Mode 3 directly to the dedicated BAB 3 Future Weather Fusion dashboard
     if dataset_mode == "jogja_fusion":
         render_jogja_fusion_mode(
@@ -290,6 +336,7 @@ def main() -> None:
             outputs_root=OUTPUTS_ROOT,
             scrapped_dir=SCRAPPED_DIR,
             station_graph_builder=build_station_graph_plotly,
+            read_only=READ_ONLY_MODE,
         )
         return
 
@@ -831,7 +878,12 @@ def main() -> None:
                         st.caption("Tidak tersedia untuk run ini (misal Fig. 5 pada mode Zero-Shot).")
 
         st.divider()
-        if dataset_mode == "beijing":
+        if READ_ONLY_MODE:
+            st.info(
+                "🔒 **Mode Demo Publik (`CIST_READ_ONLY=1`):** Training dinonaktifkan di server VPS "
+                "agar RAM/CPU tetap stabil. Anda tetap dapat melihat hasil, grafik 300 DPI, dan Live Forecast."
+            )
+        elif dataset_mode == "beijing":
             st.subheader("🚀 Jalankan Download & Training Beijing Langsung dari Web")
             col_d1, col_d2 = st.columns([1.0, 2.0])
             with col_d1:
