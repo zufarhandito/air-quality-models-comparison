@@ -52,10 +52,85 @@ else:
 READ_ONLY_MODE = os.environ.get("CIST_READ_ONLY", "0").strip().lower() in ("1", "true", "yes")
 
 st.set_page_config(
-    page_title="CIST-GNN Dashboard — Beijing & Yogyakarta",
-    page_icon="🌫️",
+    page_title="CIST-GNN — Beijing & Yogyakarta",
     layout="wide",
     initial_sidebar_state="expanded",
+)
+
+st.markdown(
+    """
+    <style>
+    /* Notion / Markdown-preview monochrome aesthetic */
+    html, body, [class*="css"] {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", Helvetica, Arial, sans-serif;
+        color: #1F2328;
+    }
+    .block-container {
+        padding-top: 2rem;
+        padding-bottom: 2.5rem;
+        max-width: 1180px;
+    }
+    h1 {
+        font-size: 1.85rem !important;
+        font-weight: 700 !important;
+        letter-spacing: -0.02em;
+        color: #1F2328 !important;
+        padding-bottom: 0.35rem;
+        border-bottom: 1px solid #EAECEF;
+        margin-bottom: 0.4rem !important;
+    }
+    h2, h3 {
+        font-weight: 600 !important;
+        letter-spacing: -0.01em;
+        color: #1F2328 !important;
+    }
+    [data-testid="stSidebar"] {
+        background-color: #F7F7F5;
+        border-right: 1px solid #E5E7EB;
+    }
+    [data-testid="stSidebar"] h2, [data-testid="stSidebar"] h3 {
+        font-size: 0.85rem !important;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: #656D76 !important;
+    }
+    [data-testid="stMetric"] {
+        background-color: #FFFFFF;
+        border: 1px solid #E5E7EB;
+        border-radius: 6px;
+        padding: 0.75rem 0.9rem;
+    }
+    [data-testid="stMetricLabel"] {
+        color: #656D76 !important;
+        font-size: 0.82rem !important;
+    }
+    [data-testid="stMetricValue"] {
+        color: #1F2328 !important;
+        font-size: 1.45rem !important;
+        font-weight: 600 !important;
+    }
+    .stTabs [data-baseweb="tab-list"] {
+        gap: 0.5rem;
+        border-bottom: 1px solid #E5E7EB;
+    }
+    .stTabs [data-baseweb="tab"] {
+        color: #656D76;
+        font-weight: 500;
+        padding: 0.45rem 0.75rem;
+    }
+    .stTabs [aria-selected="true"] {
+        color: #1F2328 !important;
+        font-weight: 600 !important;
+    }
+    div[data-testid="stAlert"] {
+        background-color: #F6F8FA;
+        border: 1px solid #D0D7DE;
+        border-radius: 6px;
+        color: #1F2328;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
 )
 
 
@@ -244,24 +319,24 @@ def main() -> None:
         "jogja_live",
     ]
     with st.sidebar:
-        st.header("🌐 Mode Dataset & Eksperimen")
+        st.header("Mode Dataset & Eksperimen")
         if READ_ONLY_MODE:
-            st.caption("🔒 Mode Demo Publik (Read-Only)")
+            st.caption("Mode Demo Publik (Read-Only)")
         dataset_mode = st.radio(
             "Pilih Mode Aktif",
             options=mode_options,
             format_func=lambda m: {
-                "jogja_live": "🟢 Live Monitoring & Forecast Jogja",
-                "jogja_fusion": "🚀 Yogyakarta Future Fusion (Skripsi BAB 3)",
-                "beijing": "🇨🇳 Beijing (UCI 12 Stasiun — Paper)",
-                "jogja": "🇮🇩 Yogyakarta Transfer (Beijing → Jogja)",
+                "jogja_live": "Live Monitoring & Forecast Jogja",
+                "jogja_fusion": "Yogyakarta Future Fusion (BAB 3)",
+                "beijing": "Beijing (UCI 12 Stasiun — Paper)",
+                "jogja": "Yogyakarta Transfer (Beijing -> Jogja)",
             }[m],
         )
 
         st.divider()
         selected_run: Path | None = None
         if dataset_mode != "jogja_live":
-            st.header("⚙️ Kontrol Eksperimen")
+            st.header("Kontrol Eksperimen")
             runs = discover_run_dirs(OUTPUTS_ROOT, dataset_mode=dataset_mode)
 
             if runs:
@@ -276,32 +351,30 @@ def main() -> None:
                     "Jalankan evaluasi/training di tab **Jalankan & Ekspor**."
                 )
 
-            if st.button("🔄 Refresh Daftar Hasil", width="stretch"):
+            if st.button("Refresh Daftar Hasil", width="stretch"):
                 st.rerun()
 
             st.divider()
         if dataset_mode == "beijing":
             csv_count = count_beijing_csvs(DATA_DIR)
-            st.subheader("📦 Status Dataset UCI Beijing")
+            st.subheader("Status Dataset UCI Beijing")
             if csv_count == 12:
-                st.success(f"Lengkap: {csv_count}/12 CSV tersedia di `data/beijing`")
+                st.caption(f"Lengkap: {csv_count}/12 CSV tersedia di `data/beijing`")
             else:
-                st.info(f"Tersedia {csv_count}/12 CSV. Unduh lewat tab **Jalankan & Ekspor**.")
+                st.caption(f"Tersedia {csv_count}/12 CSV.")
         else:
             obs_count, om_count = count_jogja_csvs(SCRAPPED_DIR)
-            st.subheader("📦 Status Dataset Yogyakarta")
+            st.subheader("Status Dataset Yogyakarta")
             if obs_count == 3:
-                st.success(
-                    f"Siap: {obs_count}/3 stasiun PM2.5 + {om_count} file Open-Meteo di `{SCRAPPED_DIR}`"
-                )
+                st.caption(f"Siap: {obs_count}/3 stasiun PM2.5 · {om_count} file Open-Meteo")
             else:
-                st.warning(f"Ditemukan {obs_count}/3 CSV observasi di `{SCRAPPED_DIR}`")
+                st.caption(f"Ditemukan {obs_count}/3 CSV observasi di `{SCRAPPED_DIR}`")
 
         if selected_run is not None:
             meta = load_json(selected_run / "run_metadata.json")
             if isinstance(meta, dict):
                 st.divider()
-                st.subheader("📋 Info Run Terpilih")
+                st.subheader("Info Run Terpilih")
                 info_lines = [
                     f"- **Dataset:** `{meta.get('dataset', dataset_mode)}`",
                     f"- **Mode:** `{meta.get('eval_mode', meta.get('source', '-'))}`",
@@ -342,25 +415,25 @@ def main() -> None:
 
     # Main Header
     if dataset_mode == "beijing":
-        st.title("🌫️ CIST-GNN Dashboard — Beijing (UCI 12 Stasiun)")
+        st.title("CIST-GNN — Beijing (UCI 12 Stasiun)")
         st.caption(
-            "Replikasi 100% Paper Chauhan et al. (2026, Scientific Reports) — "
+            "Replikasi Paper Chauhan et al. (2026, Scientific Reports) — "
             "*Interpretable Spatio-Temporal Graph Neural Networks for Air Quality Prediction*"
         )
     else:
-        st.title("🌋 CIST-GNN Dashboard — Yogyakarta (Data Scrapped 3 Stasiun)")
+        st.title("CIST-GNN — Yogyakarta Transfer (3 Stasiun)")
         st.caption(
-            "Uji Transfer Model CIST-GNN Terlatih (Beijing → Yogyakarta: BMKG Sleman, DTETI UGM, Amaranta Prambanan)"
+            "Uji Transfer Model CIST-GNN Terlatih (Beijing -> Yogyakarta: BMKG Sleman, DTETI UGM, Amaranta Prambanan)"
         )
 
     tabs = st.tabs(
         [
-            "📊 Ringkasan & Benchmark",
-            "🗺️ Graf Stasiun (Fig. 1)",
-            "📈 Kurva Training (Fig. 5)",
-            "🎯 Prediksi vs Aktual (Fig. 6)",
-            "🔍 Interpretabilitas Fitur (Fig. 7)",
-            "🚀 Jalankan & Ekspor PNG Word",
+            "Ringkasan & Benchmark",
+            "Graf Stasiun (Fig. 1)",
+            "Kurva Training (Fig. 5)",
+            "Prediksi vs Aktual (Fig. 6)",
+            "Interpretabilitas Fitur (Fig. 7)",
+            "Galeri PNG & Ekspor",
         ]
     )
 
@@ -868,7 +941,7 @@ def main() -> None:
                     if fpath.exists():
                         st.image(str(fpath), width="stretch")
                         st.download_button(
-                            label=f"⬇️ Download {fname}",
+                            label=f"Download {fname}",
                             data=fpath.read_bytes(),
                             file_name=f"{selected_run.name}_{fname}",
                             mime="image/png",
@@ -880,7 +953,7 @@ def main() -> None:
         st.divider()
         if READ_ONLY_MODE:
             st.info(
-                "🔒 **Mode Demo Publik (`CIST_READ_ONLY=1`):** Training dinonaktifkan di server VPS "
+                "**Mode Demo Publik (`CIST_READ_ONLY=1`):** Training dinonaktifkan di server VPS "
                 "agar RAM/CPU tetap stabil. Anda tetap dapat melihat hasil, grafik 300 DPI, dan Live Forecast."
             )
         elif dataset_mode == "beijing":

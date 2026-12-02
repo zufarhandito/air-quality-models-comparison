@@ -40,15 +40,15 @@ def render_jogja_live_mode(
     forecast_path = live_dir / "latest_forecast.json"
     data = _load_json(forecast_path)
 
-    st.title("🟢 Live Monitoring & Forecast PM2.5 — Yogyakarta")
+    st.title("Live Monitoring & Forecast PM2.5 — Yogyakarta")
     st.caption(
-        "Prediksi Operasional Multi-Horizon berbasis Model Skripsi **B5_CIST_Gauss_Gated** "
+        "Prediksi Operasional Multi-Horizon berbasis **B5_CIST_Gauss_Gated** "
         "(Distance-Modulated Gaussian GAT + Calendar-Conditioned Gated Future Weather Fusion)"
     )
 
     top_c1, top_c2 = st.columns([4, 1])
     with top_c2:
-        if st.button("🔄 Refresh Live Data", width="stretch", key="refresh_live_btn"):
+        if st.button("Refresh Live Data", width="stretch", key="refresh_live_btn"):
             st.rerun()
 
     if data is None:
@@ -57,7 +57,7 @@ def render_jogja_live_mode(
             "Jalankan `scripts/predict_jogja_live.py` (otomatis via cron tiap jam di VPS)."
         )
         if not read_only:
-            if st.button("▶️ Generate Live Forecast Sekarang", type="primary"):
+            if st.button("Generate Live Forecast Sekarang", type="primary"):
                 cmd = [
                     sys.executable,
                     str(project_root / "scripts" / "predict_jogja_live.py"),
@@ -80,9 +80,9 @@ def render_jogja_live_mode(
 
     with top_c1:
         st.info(
-            f"🕒 **Update Terakhir:** `{data.get('generated_at_wib', '-')}` | "
-            f"**Origin Observasi:** `{data.get('origin_wib', '-')}` | "
-            f"**Model:** `{data.get('model_key', '-')}` | "
+            f"**Update Terakhir:** `{data.get('generated_at_wib', '-')}`  |  "
+            f"**Origin Observasi:** `{data.get('origin_wib', '-')}`  |  "
+            f"**Model:** `{data.get('model_key', '-')}`  |  "
             f"**Cuaca:** `{data.get('weather_provider', 'open_meteo')}`"
         )
 
@@ -94,7 +94,7 @@ def render_jogja_live_mode(
     # ------------------------------------------------------------------
     # 1. Live Station Cards (Current PM2.5 + Weather + Next-Horizon Preview)
     # ------------------------------------------------------------------
-    st.subheader("📍 Kondisi Terkini & Ringkasan Prediksi per Stasiun")
+    st.subheader("Kondisi Terkini & Ringkasan Prediksi per Stasiun")
     card_cols = st.columns(max(len(station_names), 1))
     first_h = str(horizons_sorted[0]) if horizons_sorted else None
     last_h = str(horizons_sorted[-1]) if horizons_sorted else None
@@ -122,13 +122,13 @@ def render_jogja_live_mode(
                     delta_color="inverse",
                 )
                 st.caption(
-                    f"🌡️ {obs.get('temp_c', '-')}°C · 💧 RH {obs.get('rh_pct', '-')}% · "
-                    f"💨 {obs.get('wspm_ms', '-')} m/s · 🧭 {obs.get('pres_hpa', '-')} hPa"
+                    f"Suhu {obs.get('temp_c', '-')}°C · RH {obs.get('rh_pct', '-')}% · "
+                    f"Angin {obs.get('wspm_ms', '-')} m/s · {obs.get('pres_hpa', '-')} hPa"
                 )
                 if last_h and last_h != first_h and sname in forecasts[last_h].get("predictions", {}):
                     pl = forecasts[last_h]["predictions"][sname]
                     st.caption(
-                        f"🔮 Horizon +{last_h} jam ({forecasts[last_h]['target_wib'][-10:]}): "
+                        f"Horizon +{last_h} jam ({forecasts[last_h]['target_wib'][-10:]}): "
                         f"**{pl['pm25_pred']:.1f} ± {pl['pm25_std']:.1f} µg/m³** ({pl['category']})"
                     )
 
@@ -137,7 +137,7 @@ def render_jogja_live_mode(
     # ------------------------------------------------------------------
     # 2. Interactive 24h Observed History + Multi-Horizon Forecast Chart
     # ------------------------------------------------------------------
-    st.subheader("📈 Kurva Histori 24 Jam & Prediksi Multi-Horizon (WIB)")
+    st.subheader("Kurva Histori 24 Jam & Prediksi Multi-Horizon (WIB)")
     selected_station = st.selectbox(
         "Pilih Stasiun Monitoring",
         options=station_names,
@@ -238,7 +238,7 @@ def render_jogja_live_mode(
     # ------------------------------------------------------------------
     # 3. Multi-Horizon Forecast + Operational Weather Table
     # ------------------------------------------------------------------
-    st.subheader(f"📋 Tabel Prediksi & Prakiraan Cuaca Operasional — {selected_station}")
+    st.subheader(f"Tabel Prediksi & Prakiraan Cuaca Operasional — {selected_station}")
     table_rows = []
     for h in horizons_sorted:
         f_h = forecasts[str(h)]
@@ -268,7 +268,7 @@ def render_jogja_live_mode(
     # ------------------------------------------------------------------
     # 4. Live Interpretability S4 (Gate g, Spatial GAT 3x3, Feature Attention)
     # ------------------------------------------------------------------
-    st.subheader("🔍 Interpretabilitas Live S4 (Mengapa Model Memprediksi Angka Ini?)")
+    st.subheader("Interpretabilitas Live S4")
     if horizons_sorted:
         interp_h = st.select_slider(
             "Pilih Horizon untuk Inspeksi Interpretabilitas Live",
@@ -364,7 +364,7 @@ def render_jogja_live_mode(
     # ------------------------------------------------------------------
     verified = data.get("verified_history", [])
     st.divider()
-    st.subheader("✅ Verifikasi Otomatis Prediksi Live vs Aktual")
+    st.subheader("Verifikasi Otomatis Prediksi Live vs Aktual")
     if verified:
         v_rows = []
         for item in reversed(verified[-30:]):

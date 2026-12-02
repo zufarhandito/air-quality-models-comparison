@@ -31,19 +31,19 @@ def render_jogja_fusion_mode(
     read_only: bool = False,
 ) -> None:
     """Render the complete 6-tab BAB 3 Future Weather Fusion dashboard."""
-    st.title("🚀 CIST-GNN Future Weather Fusion — Yogyakarta (Skripsi BAB 3)")
+    st.title("CIST-GNN Future Weather Fusion — Yogyakarta (BAB 3)")
     st.caption(
         "Uji Hipotesis H1 (Future Weather Concat vs Gated Fusion) & H2 (Binary K3 vs Distance-Modulated Gaussian GAT vs GRU Lokal/Multistasiun) — As-Of Join Anti-Leakage"
     )
 
     tabs = st.tabs(
         [
-            "📊 Ringkasan H1 & H2 + Uji DM/FDR",
-            "📈 Perbandingan Lintas Horizon",
-            "🎯 Prediksi vs Aktual (Multi-Model)",
-            "🔍 Interpretabilitas S4 (Gate g & GAT)",
-            "🗺️ Graf K3 & Prior Gaussian",
-            "🚀 Jalankan Eksperimen BAB 3 & PNG",
+            "Ringkasan H1 & H2 + DM/FDR",
+            "Perbandingan Lintas Horizon",
+            "Prediksi vs Aktual",
+            "Interpretabilitas S4",
+            "Graf K3 & Prior Gaussian",
+            "Galeri PNG & Ekspor",
         ]
     )
 
@@ -449,9 +449,9 @@ def render_jogja_fusion_mode(
     # TAB 6: Jalankan Eksperimen BAB 3 & Unduh PNG 300 DPI
     # ------------------------------------------------------------------
     with tabs[5]:
-        st.subheader("🖼️ Galeri Grafik 300 DPI Siap Tempel Bab 4 Skripsi")
+        st.subheader("Galeri Grafik 300 DPI (Bab 4 Skripsi)")
         if selected_run is not None:
-            if st.button("🔄 Generate Ulang Grafik 300 DPI", key="regen_fusion_figs"):
+            if st.button("Generate Ulang Grafik 300 DPI", key="regen_fusion_figs"):
                 with st.spinner("Membuat grafik 300 DPI..."):
                     paths = generate_fusion_figures(selected_run, dpi=300)
                 st.success(f"Berhasil membuat {len(paths)} grafik PNG di `{selected_run / 'figures'}`!")
@@ -470,7 +470,7 @@ def render_jogja_fusion_mode(
                     if fpath.exists():
                         st.image(str(fpath), width="stretch")
                         st.download_button(
-                            label=f"⬇️ Download {fname}",
+                            label=f"Download {fname}",
                             data=fpath.read_bytes(),
                             file_name=f"{selected_run.name}_{fname}",
                             mime="image/png",
@@ -480,10 +480,10 @@ def render_jogja_fusion_mode(
                         st.caption("Belum dibuat.")
 
         st.divider()
-        st.subheader("🚀 Jalankan Suite Eksperimen BAB 3 Langsung dari Web")
+        st.subheader("Jalankan Suite Eksperimen BAB 3")
         if read_only:
             st.info(
-                "🔒 **Mode Demo Publik (`CIST_READ_ONLY=1`):** Training dinonaktifkan di server ini untuk "
+                "**Mode Demo Publik (`CIST_READ_ONLY=1`):** Training dinonaktifkan di server ini untuk "
                 "menjaga kestabilan RAM/CPU VPS. Semua hasil eksperimen, grafik 300 DPI, dan prediksi live "
                 "tetap dapat dieksplorasi secara penuh."
             )
